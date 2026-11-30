@@ -78,7 +78,7 @@ if az vm show -g "$RG" -n "${PREFIX}-vm" -o none 2>/dev/null; then
   Your owner key, authenticator and devices are unchanged.
   ▸ Update the software on the machine: start it, then either run  sudo cloudpilot-update
     in the app's Terminal tab (not here: Cloud Shell is a different computer), or run this here:
-      az vm run-command invoke -g $RG -n cloudpilot-vm --command-id RunShellScript --scripts cloudpilot-update --query "value[0].message" -o tsv
+      az vm run-command invoke -g $RG -n ${PREFIX}-vm --command-id RunShellScript --scripts cloudpilot-update --query "value[0].message" -o tsv
   ▸ To start over from scratch, delete the resource group first: az group delete -n $RG
 EOF
   exit 0
