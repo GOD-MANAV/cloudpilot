@@ -100,6 +100,33 @@ export async function buildServer(d: ServerDeps) {
     return reply.code(status >= 400 ? status : 500).send({ error: (err as Error).message });
   });
 
+  /* ------------------------------------------------------------ open AI connections */
+  // Terminals, live feeds and live takeovers stay open after their link was checked, so
+  // revoking a link (or pausing AI access) has to end the ones already open.
+  const openByLink = new Map<string, Set<() => void>>();
+  const aiShells = new Set<() => void>();
+  /** Register a connection's close function under its link; returns the unregister. */
+  function track(a: AuthResult, close: () => void): () => void {
+    if (a?.kind !== "scoped") return () => undefined;
+    const id = a.claims.id;
+    const set = openByLink.get(id) ?? new Set();
+    set.add(close);
+    openByLink.set(id, set);
+    return () => {
+      set.delete(close);
+      if (!set.size) openByLink.delete(id);
+    };
+  }
+  control.onRevoked = (ids) => {
+    for (const id of ids) for (const close of [...(openByLink.get(id) ?? [])]) close();
+  };
+  d.activity.on("event", (ev) => {
+    if (ev.type === "pause" && ev.pausedUntil) for (const close of [...aiShells]) close();
+  });
+  /** Your own devices (owner) are never paused; AI and shared links are. */
+  const aiPaused = (a: AuthResult) => d.activity.paused && !hasScope(a, "owner");
+  const PAUSED = "AI access is paused by the machine's owner.";
+
   /* ------------------------------------------------------------ public */
   app.get("/health", async () => ({ ok: true, phase: bot.state.phase }));
 
@@ -141,6 +168,11 @@ export async function buildServer(d: ServerDeps) {
     return reply.redirect(`https://${cfg.fqdn}:8443/`);
   });
 
+  /** Keep the machine on (also saved, so restarting the agent doesn't forget it). */
+  async function setKeepOn(hours: number | "forever") {
+    idle.setKeepOn(hours === "forever" ? Number.POSITIVE_INFINITY : hours > 0 ? Date.now() + hours * 3600_000 : 0);
+  }
+
   /* ------------------------------------------------------------ status */
   app.get("/status", { onRequest: guard("view") }, async () => {
     const fs = await statfs(cfg.dataDir).catch(() => null);
@@ -155,8 +187,7 @@ export async function buildServer(d: ServerDeps) {
   app.post("/keep-on", { onRequest: guard("machine") }, async (req) => {
     // hours: 0 cancels; "forever" keeps it on until you press Stop (budget limits still apply).
     const { hours } = z.object({ hours: z.union([z.number().min(0).max(24), z.literal("forever")]) }).parse(req.body);
-    idle.keepOnUntil = hours === "forever" ? Number.POSITIVE_INFINITY : hours > 0 ? Date.now() + hours * 3600_000 : 0;
-    idle.touch();
+    await setKeepOn(hours);
     return idle.status();
   });
 
@@ -184,6 +215,7 @@ export async function buildServer(d: ServerDeps) {
   app.get("/live", { websocket: true }, async (socket, req) => {
     const a = await authOf(req);
     if (!hasScope(a, "meetings")) return socket.close(4401, "unauthorized");
+    const untrack = track(a, () => socket.close(4401, "link revoked"));
     const release = idle.hold("live");
     socket.on("message", async (raw: Buffer) => {
       try {
@@ -203,6 +235,7 @@ export async function buildServer(d: ServerDeps) {
       bot.off("state", onState);
       void bot.endLive();
       release();
+      untrack();
     });
   });
 
@@ -254,13 +287,13 @@ export async function buildServer(d: ServerDeps) {
   /* ------------------------------------------------------------ settings & integrations */
   app.get("/settings", { onRequest: guard("owner") }, async () => redact(await d.settings.read()));
   app.put("/settings", { onRequest: guard("owner") }, async (req) => {
-    const cur = await d.settings.read();
     const patch = Settings.partial().parse(req.body);
-    // Keep secrets when the client sends back the redacted placeholder.
-    if (patch.google?.clientSecret === "••••" && cur.google) patch.google.clientSecret = cur.google.clientSecret;
-    if (patch.smtp?.pass === "••••" && cur.smtp) patch.smtp.pass = cur.smtp.pass;
-    const next = Settings.parse({ ...cur, ...patch });
-    await d.settings.write(next);
+    const next = await d.settings.update((cur) => {
+      // Keep secrets when the client sends back the redacted placeholder.
+      if (patch.google?.clientSecret === "••••" && cur.google) patch.google.clientSecret = cur.google.clientSecret;
+      if (patch.smtp?.pass === "••••" && cur.smtp) patch.smtp.pass = cur.smtp.pass;
+      return Settings.parse({ ...cur, ...patch });
+    });
     d.onSettings?.(next);
     return redact(next);
   });
@@ -270,8 +303,7 @@ export async function buildServer(d: ServerDeps) {
     if (!type) throw Object.assign(new Error("Use a PNG or JPEG image."), { statusCode: 400 });
     const file = join(cfg.dataDir, `presence${type === "image/png" ? ".png" : ".jpg"}`);
     await writeFile(file, buf);
-    const cur = await d.settings.read();
-    await d.settings.write({ ...cur, staticImageFile: file });
+    await d.settings.update((cur) => ({ ...cur, staticImageFile: file }));
     return { ok: true };
   }
   app.post("/settings/static-image", { onRequest: guard("owner"), bodyLimit: MAX_IMAGE_BYTES }, async (req) => {
@@ -289,8 +321,7 @@ export async function buildServer(d: ServerDeps) {
   });
   app.post("/push/register", { onRequest: guard("meetings") }, async (req) => {
     const { token } = z.object({ token: z.string().startsWith("ExponentPushToken[") }).parse(req.body);
-    const cur = await d.settings.read();
-    if (!cur.pushTokens.includes(token)) await d.settings.write({ ...cur, pushTokens: [...cur.pushTokens, token].slice(-5) });
+    await d.settings.update((cur) => (cur.pushTokens.includes(token) ? cur : { ...cur, pushTokens: [...cur.pushTokens, token].slice(-5) }));
     return { ok: true };
   });
 
@@ -321,6 +352,7 @@ export async function buildServer(d: ServerDeps) {
   const sandbox: Sandbox = { user: cfg.aiUser, home: cfg.aiHome };
   const sfs = new SandboxFs(sandbox);
   app.get("/files", { onRequest: guard("files") }, async (req, reply) => {
+    if (aiPaused(await authOf(req))) return reply.code(423).send({ error: PAUSED });
     const p = sfs.resolve((req.query as { path?: string }).path ?? sandbox.home);
     const s = await sfs.stat(p);
     if (s.type === "dir") return sfs.list(p);
@@ -330,12 +362,14 @@ export async function buildServer(d: ServerDeps) {
     reply.header("content-disposition", `attachment; filename="${name}"`).header("x-content-type-options", "nosniff");
     return reply.send(sfs.stream(p));
   });
-  app.put("/files", { onRequest: guard("files"), bodyLimit: 512 * 1024 * 1024 }, async (req) => {
+  app.put("/files", { onRequest: guard("files"), bodyLimit: 512 * 1024 * 1024 }, async (req, reply) => {
+    if (aiPaused(await authOf(req))) return reply.code(423).send({ error: PAUSED });
     const p = sfs.resolve((req.query as { path?: string }).path ?? "");
     await sfs.write(p, req.body as Buffer);
     return { ok: true, path: p };
   });
-  app.delete("/files", { onRequest: guard("files") }, async (req) => {
+  app.delete("/files", { onRequest: guard("files") }, async (req, reply) => {
+    if (aiPaused(await authOf(req))) return reply.code(423).send({ error: PAUSED });
     await sfs.remove(sfs.resolve((req.query as { path?: string }).path ?? ""));
     return { ok: true };
   });
@@ -344,6 +378,7 @@ export async function buildServer(d: ServerDeps) {
   app.get("/terminal", { websocket: true }, async (socket, req) => {
     const a = await authOf(req);
     if (!hasScope(a, "terminal")) return socket.close(4401, "unauthorized");
+    if (aiPaused(a)) return socket.close(4423, PAUSED);
     const pty = await import("node-pty");
     const release = idle.hold("terminal");
     // Your own devices get the admin shell; AI and shared links get the sandbox user.
@@ -372,9 +407,14 @@ export async function buildServer(d: ServerDeps) {
         sh.write(raw.toString());
       }
     });
+    const end = () => socket.close(4401, "access ended");
+    const untrack = track(a, end);
+    if (!hasScope(a, "owner")) aiShells.add(end);
     socket.on("close", () => {
       sh.kill();
       release();
+      untrack();
+      aiShells.delete(end);
     });
   });
 
@@ -416,7 +456,10 @@ export async function buildServer(d: ServerDeps) {
     pausedUntil: d.activity.paused ? new Date(d.activity.pausedUntil).toISOString() : null,
   }));
   app.get("/activity/stream", { websocket: true }, async (socket, req) => {
-    if (!hasScope(await authOf(req), "view")) return socket.close(4401, "unauthorized");
+    const viewer = await authOf(req);
+    if (!hasScope(viewer, "view")) return socket.close(4401, "unauthorized");
+    const untrackViewer = track(viewer, () => socket.close(4401, "link revoked"));
+    socket.on("close", untrackViewer);
     const on = (ev: unknown) => socket.readyState === 1 && socket.send(JSON.stringify(ev));
     d.activity.on("event", on);
     socket.on("close", () => d.activity.off("event", on));
@@ -441,10 +484,7 @@ export async function buildServer(d: ServerDeps) {
     const machine = hasScope(a, "machine")
       ? {
           controlUrl: cfg.controlUrl,
-          keepOn: (hours: number | "forever") => {
-            idle.keepOnUntil = hours === "forever" ? Number.POSITIVE_INFINITY : hours > 0 ? Date.now() + hours * 3600_000 : 0;
-            idle.touch();
-          },
+          keepOn: (hours: number | "forever") => void setKeepOn(hours),
           stop: async () => {
             if (bot.busy) return "Not stopped: a meeting is running on this machine.";
             setTimeout(() => void idle.stopNow().catch((e) => console.error("stop", e)), 1500).unref();

@@ -4,13 +4,17 @@ import nodemailer from "nodemailer";
 import sharp from "sharp";
 import type { FinishedMeeting } from "../bot/runner.js";
 import type { Settings } from "../settings.js";
-import { buildMime, summaryHtml, type InlineImage } from "./email.js";
+import { buildMime, localDay, summaryHtml, type InlineImage } from "./email.js";
 import type { Google } from "./google.js";
 
 export interface DeliveryReport {
   meetingId: string;
   at: string;
   driveFolderUrl: string | null;
+  /** Reused when delivering again, so a retry fills the same folder. */
+  driveFolderId?: string | null;
+  /** Files already in that folder (skipped on a retry). */
+  uploaded?: string[];
   recordingUrl: string | null;
   emailed: boolean;
   errors: string[];
@@ -38,6 +42,8 @@ export class Delivery {
   constructor(
     private readonly google: Google,
     private readonly getSettings: () => Promise<Settings>,
+    /** First wait between upload retries (tests shorten it). */
+    private readonly retryBaseMs = 1500,
   ) {}
 
   async deliver(f: FinishedMeeting): Promise<DeliveryReport> {
@@ -52,20 +58,39 @@ export class Delivery {
       errors: [],
     };
     const gStatus = await this.google.status();
+    const prev = JSON.parse(await readFile(join(f.dir, "delivery.json"), "utf8").catch(() => "null")) as DeliveryReport | null;
 
-    // 1. Drive
+    // 1. Drive: each file on its own, so one failure doesn't skip the rest.
     if (pol.drive) {
       try {
         if (!gStatus.connected) throw new Error("Google not connected");
-        const root = await this.google.rootFolder(settings.google?.driveFolderId);
-        const day = f.meeting.startAt.slice(0, 10);
-        const folder = await this.google.createFolder(`${day} · ${f.meeting.title}`, root);
-        report.driveFolderUrl = folder.webViewLink;
-        for (const s of f.shots) await retry(() => this.google.upload(join(f.dir, s.file), folder.id, "image/jpeg"));
-        if (pol.includeRecording && f.recording && (await exists(f.recording))) {
-          const up = await retry(() => this.google.upload(f.recording!, folder.id, "video/mp4"));
-          report.recordingUrl = up.webViewLink;
+        let folderId = prev?.driveFolderId ?? null;
+        report.driveFolderUrl = prev?.driveFolderUrl ?? null;
+        if (!folderId) {
+          const root = await this.google.rootFolder(settings.google?.driveFolderId);
+          const day = localDay(f.meeting.startAt, settings.timeZone);
+          const folder = await this.google.createFolder(`${day} · ${f.meeting.title}`, root);
+          folderId = folder.id;
+          report.driveFolderUrl = folder.webViewLink;
         }
+        report.driveFolderId = folderId;
+        const done = new Set(prev?.uploaded ?? []);
+        report.recordingUrl = prev?.recordingUrl ?? null;
+        const files: { path: string; name: string; mime: string }[] = f.shots.map((s) => ({ path: join(f.dir, s.file), name: s.file, mime: "image/jpeg" }));
+        if (pol.includeRecording && f.recording && (await exists(f.recording))) files.push({ path: f.recording, name: "recording.mp4", mime: "video/mp4" });
+        let failed = 0;
+        for (const file of files) {
+          if (done.has(file.name)) continue;
+          try {
+            const up = await retry(() => this.google.upload(file.path, folderId!, file.mime), 3, this.retryBaseMs);
+            done.add(file.name);
+            if (file.name === "recording.mp4") report.recordingUrl = up.webViewLink;
+          } catch {
+            failed++;
+          }
+        }
+        report.uploaded = [...done];
+        if (failed) throw new Error(`${failed} of ${files.length} files didn't upload; press Deliver again to retry them`);
       } catch (e) {
         report.errors.push(`Drive: ${(e as Error).message}`);
       }
@@ -93,6 +118,7 @@ export class Delivery {
           totalShots: f.shots.length,
           driveUrl: report.driveFolderUrl,
           recordingUrl: report.recordingUrl,
+          tz: settings.timeZone,
         });
         const subject = `${f.outcome === "done" ? "📝" : "⚠️"} ${f.meeting.title} — ${f.shots.length} screenshots`;
         if (gStatus.connected) {
@@ -150,14 +176,14 @@ async function exists(p: string) {
   );
 }
 
-async function retry<T>(fn: () => Promise<T>, tries = 3): Promise<T> {
+async function retry<T>(fn: () => Promise<T>, tries = 3, baseMs = 1500): Promise<T> {
   let last: unknown;
   for (let i = 0; i < tries; i++) {
     try {
       return await fn();
     } catch (e) {
       last = e;
-      await new Promise((r) => setTimeout(r, 1500 * 2 ** i));
+      await new Promise((r) => setTimeout(r, baseMs * 2 ** i));
     }
   }
   throw last;

@@ -15,6 +15,8 @@ export class ControlLink {
   labels = new Map<string, string>();
   due: string[] = [];
   lastSyncAt: Date | null = null;
+  /** Told about links revoked since the last sync, so their open connections can be closed. */
+  onRevoked: (ids: string[]) => void = () => undefined;
 
   constructor(private readonly cfg: AgentConfig) {}
 
@@ -62,9 +64,12 @@ export class ControlLink {
     this.meetings = r.meetings;
     this.due = r.due;
     // Union with what we knew: revocation is permanent, so never drop an id.
-    const before = this.revoked.size;
+    const fresh = r.revoked.filter((id) => !this.revoked.has(id));
     this.revoked = new Set([...this.revoked, ...r.revoked]);
-    if (this.revoked.size !== before) await writeFile(this.revokedFile, JSON.stringify([...this.revoked]), { mode: 0o600 }).catch(() => undefined);
+    if (fresh.length) {
+      await writeFile(this.revokedFile, JSON.stringify([...this.revoked]), { mode: 0o600 }).catch(() => undefined);
+      this.onRevoked(fresh);
+    }
     this.lastSyncAt = new Date();
     return r;
   }

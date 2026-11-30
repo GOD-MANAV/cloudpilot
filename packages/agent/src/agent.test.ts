@@ -3,17 +3,18 @@ import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { sha256Hex, signToken, type Meeting } from "@cloudpilot/shared";
 import sharp from "sharp";
-import { afterAll, beforeAll, describe, expect, it } from "vitest";
+import { afterAll, beforeAll, describe, expect, it, vi } from "vitest";
 import { teamsWebUrl } from "./bot/adapters/teams.js";
 import { countFromLabel } from "./bot/adapters/types.js";
 import { zoomWebClientUrl } from "./bot/adapters/zoom.js";
-import { joinStall } from "./bot/join-watch.js";
+import { joinStall, missedWhileBusy } from "./bot/join-watch.js";
 import { directImageUrl, fetchImageFromLink, isPublicAddress } from "./image-link.js";
 import { ffmpegArgs } from "./bot/recorder.js";
 import { ShotEngine } from "./bot/shots.js";
 import { ControlLink } from "./control.js";
-import { buildMime, summaryHtml } from "./delivery/email.js";
-import { pickHighlights } from "./delivery/pipeline.js";
+import { buildMime, localDay, summaryHtml } from "./delivery/email.js";
+import { Delivery, pickHighlights } from "./delivery/pipeline.js";
+import type { Google } from "./delivery/google.js";
 import { IdleWatch } from "./idle.js";
 import { buildServer } from "./server.js";
 import { settingsFile } from "./settings.js";
@@ -54,6 +55,70 @@ describe("platform URLs", () => {
   it("parses participant counts", () => {
     expect(countFromLabel("Show everyone (12)")).toBe(12);
     expect(countFromLabel("People")).toBeNull();
+  });
+});
+
+describe("delivery keeps your files until Drive has all of them", () => {
+  it("never deletes local files after a partial upload, and a retry fills the same folder", async () => {
+    const { mkdir, writeFile, access } = await import("node:fs/promises");
+    const dir = join(await mkdtemp(join(tmpdir(), "cp-del-")), "mtg_1");
+    await mkdir(dir, { recursive: true });
+    await writeFile(join(dir, "a.jpg"), "a");
+    await writeFile(join(dir, "b.jpg"), "b");
+    let failB = true;
+    const uploads: string[] = [];
+    const folders: string[] = [];
+    const google = {
+      status: async () => ({ connected: true, email: "me@example.com", redirectUri: "" }),
+      rootFolder: async () => "root",
+      createFolder: async (name: string) => (folders.push(name), { id: "f1", webViewLink: "https://drive/f1" }),
+      upload: async (p: string) => {
+        if (failB && p.endsWith("b.jpg")) throw new Error("network");
+        uploads.push(p.slice(-5));
+        return { id: "x", webViewLink: "https://drive/x" };
+      },
+    } as unknown as Google;
+    const settings = settingsFile(dir);
+    const d = new Delivery(google, async () => ({ ...(await settings.read()), timeZone: "Asia/Kolkata" }), 1);
+    const meeting = {
+      id: "mtg_1",
+      title: "Ops",
+      startAt: "2026-11-15T20:45:00Z", // 02:15 on the 16th in India
+      delivery: { drive: true, email: false, keepOnVm: false, includeRecording: false },
+    } as unknown as Meeting;
+    const shots = [{ file: "a.jpg" }, { file: "b.jpg" }] as never;
+    const finished = { meeting, dir, shots, recording: null, outcome: "done" as const, note: null };
+
+    const first = await d.deliver(finished);
+    expect(first.errors.join()).toMatch(/1 of 2 files/);
+    await expect(access(dir)).resolves.toBeUndefined(); // still on the machine
+    expect(folders).toEqual(["2026-11-16 · Ops"]); // the owner's date, not UTC's
+
+    failB = false;
+    const second = await d.deliver(finished);
+    expect(second.errors).toEqual([]);
+    expect(folders).toHaveLength(1); // same folder reused
+    expect(uploads).toEqual(["a.jpg", "b.jpg"]); // a.jpg not uploaded twice
+    await expect(access(dir)).rejects.toThrow(); // only now removed (keepOnVm: false)
+  });
+
+  it("formats days in the owner's time zone, UTC when unknown", () => {
+    expect(localDay("2026-11-15T20:45:00Z", "Asia/Kolkata")).toBe("2026-11-16");
+    expect(localDay("2026-11-15T20:45:00Z", undefined)).toBe("2026-11-15");
+    expect(localDay("2026-11-15T20:45:00Z", "Not/AZone")).toBe("2026-11-15");
+  });
+});
+
+describe("meetings missed while busy", () => {
+  const ms = [
+    { id: "a", startAt: "2026-11-15T10:00:00Z" },
+    { id: "b", startAt: "2026-11-15T10:30:00Z" },
+  ];
+  it("waits 10 minutes for an overlapping meeting, then reports it missed", () => {
+    const t = (hhmm: string) => Date.parse(`2026-11-15T${hhmm}:00Z`);
+    expect(missedWhileBusy(["a", "b"], ms, new Set(["a"]), "a", t("10:35"))).toEqual([]);
+    expect(missedWhileBusy(["a", "b"], ms, new Set(["a"]), "a", t("10:41"))).toEqual(["b"]);
+    expect(missedWhileBusy(["b"], ms, new Set(), null, t("10:50"))).toEqual([]); // not busy: it gets joined
   });
 });
 
@@ -147,6 +212,29 @@ describe("ShotEngine", () => {
     expect(await engine.checkSlide(10, changed)).toBe(false); // debounced (<8s)
     const index = JSON.parse(await readFile(join(dir, "m1", "shots.json"), "utf8"));
     expect(index.map((s: { reason: string }) => s.reason)).toEqual(["manual", "slide"]);
+  });
+
+  it("stops random shots for good, even if one was being taken when the meeting ended", async () => {
+    const white = await solid(255, 255, 255);
+    let grabs = 0;
+    let release: () => void = () => undefined;
+    const engine = new ShotEngine(join(dir, "m2"), "m2", () => {
+      grabs++;
+      return new Promise<Buffer>((r) => (release = () => r(white)));
+    });
+    await engine.init();
+    vi.useFakeTimers({ toFake: ["setTimeout", "clearTimeout", "setInterval", "clearInterval"] });
+    try {
+      engine.start({ enabled: true, randomMinMinutes: 0.01, randomMaxMinutes: 0.01, onSlideChange: false, slideSensitivity: 10 });
+      await vi.advanceTimersByTimeAsync(700); // the random shot starts…
+      expect(grabs).toBe(1);
+      engine.stop(); // …the meeting ends while it is still being taken
+      release();
+      await vi.advanceTimersByTimeAsync(60_000);
+      expect(grabs).toBe(1); // and no new timer was set
+    } finally {
+      vi.useRealTimers();
+    }
   });
 });
 

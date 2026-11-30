@@ -124,6 +124,20 @@ export class JsonFile<T> {
       return this.fallback;
     }
   }
+  private queue: Promise<unknown> = Promise.resolve();
+  /**
+   * Read, change and write as one step. Changes run one after another, so two saves at
+   * the same moment (a toggle while a photo uploads) can't overwrite each other.
+   */
+  update(fn: (cur: T) => T | Promise<T>): Promise<T> {
+    const run = this.queue.then(async () => {
+      const next = await fn(await this.read());
+      await this.write(next);
+      return next;
+    });
+    this.queue = run.catch(() => undefined);
+    return run;
+  }
   async write(v: T): Promise<void> {
     await mkdir(dirname(this.path), { recursive: true });
     const tmp = `${this.path}.tmp`;

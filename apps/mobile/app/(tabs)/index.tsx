@@ -64,7 +64,14 @@ export default function Home() {
   const { busy, run } = useAction();
 
   useEffect(() => {
-    if (running && client) void registerPush(client).catch(() => undefined);
+    if (!running || !client) return;
+    void registerPush(client).catch(() => undefined);
+    // Tell the machine your time zone, for Drive folder dates and email times.
+    const tz = Intl.DateTimeFormat().resolvedOptions().timeZone;
+    void client
+      .getSettings()
+      .then((s) => (tz && s.timeZone !== tz ? client.putSettings({ timeZone: tz }) : null))
+      .catch(() => undefined);
   }, [running, client]);
 
   const next = meetings.data?.find((m) => Date.parse(m.endAt) > Date.now() && m.status !== "cancelled");

@@ -3,6 +3,7 @@ import type { Meeting } from "@cloudpilot/shared";
 import { randomBytes } from "node:crypto";
 import { Accounts } from "./accounts.js";
 import { ActivityLog } from "./activity.js";
+import { missedWhileBusy } from "./bot/join-watch.js";
 import { BotRunner } from "./bot/runner.js";
 import { loadConfig } from "./config.js";
 import { ControlLink } from "./control.js";
@@ -17,6 +18,9 @@ const settings = settingsFile(cfg.dataDir);
 const control = new ControlLink(cfg);
 await control.loadRevoked(); // revoked links stay revoked across reboots, before the first sync
 const idle = new IdleWatch(cfg.idleMinutes);
+// "Keep on" chosen before an agent restart (e.g. sudo cloudpilot-update) still holds;
+// the file lives in /run, which a machine reboot clears.
+idle.restoreKeepOn(join(process.env.XDG_RUNTIME_DIR ?? "/run/user/1000", "cloudpilot-keep-on"));
 const bot = new BotRunner(cfg, idle, () => settings.read());
 const google = new Google(cfg.dataDir, cfg.fqdn, async () => (await settings.read()).google);
 const delivery = new Delivery(google, () => settings.read());
@@ -25,8 +29,7 @@ const accounts = new Accounts(cfg.dataDir, bot);
 
 // Give every machine its own private ntfy topic on first boot.
 {
-  const s = await settings.read();
-  if (!s.ntfy.topic) await settings.write({ ...s, ntfy: { ...s.ntfy, topic: `cloudpilot-${randomBytes(12).toString("hex")}` } });
+  await settings.update((s) => (s.ntfy.topic ? s : { ...s, ntfy: { ...s.ntfy, topic: `cloudpilot-${randomBytes(12).toString("hex")}` } }));
 }
 
 function applySettings(s: Awaited<ReturnType<typeof settings.read>>) {
@@ -108,6 +111,13 @@ bot.on("finished", async (f) => {
 async function syncLoop() {
   try {
     const { due } = await control.sync();
+    // Two meetings at once: the bot is in one, so tell the owner the other was missed.
+    for (const id of missedWhileBusy(due, control.meetings, handled, bot.busy ? bot.state.meetingId : null, Date.now())) {
+      handled.add(id);
+      const m = control.meetings.find((x) => x.id === id)!;
+      void control.patchMeeting(id, { status: "failed", note: "Missed: another meeting was running on the machine" });
+      void push("Meeting missed", `${m.title}: CloudPilot was still in another meeting.`);
+    }
     for (const id of due) {
       if (!handled.has(id) && !bot.busy) {
         void joinMeeting(id).catch((e) => console.error("join", e));

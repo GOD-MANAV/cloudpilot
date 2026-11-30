@@ -24,6 +24,15 @@ export function Overview({ go }: { go: (r: string) => void }) {
     return () => clearInterval(t);
   }, []);
   const stuck = waitingSince !== null && Date.now() - waitingSince > 6 * 60_000;
+  // Tell the machine your time zone, for Drive folder dates and email times.
+  useEffect(() => {
+    if (!running || !client) return;
+    const tz = Intl.DateTimeFormat().resolvedOptions().timeZone;
+    void client
+      .getSettings()
+      .then((s) => (tz && s.timeZone !== tz ? client.putSettings({ timeZone: tz }) : null))
+      .catch(() => undefined);
+  }, [running, client]);
 
   const next: Meeting | undefined = meetings.data?.find((m) => Date.parse(m.endAt) > Date.now() && m.status !== "cancelled");
   const size = vm.data?.size as VmSize | undefined;

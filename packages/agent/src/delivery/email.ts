@@ -28,8 +28,8 @@ export function summaryHtml(opts: {
 }): string {
   const { meeting: m, images, driveUrl, recordingUrl } = opts;
   const fmt = (iso: string) =>
-    new Date(iso).toLocaleString("en-IN", { timeZone: opts.tz ?? "Asia/Kolkata", dateStyle: "medium", timeStyle: "short" });
-  const time = (iso: string) => new Date(iso).toLocaleTimeString("en-IN", { timeZone: opts.tz ?? "Asia/Kolkata", timeStyle: "short" });
+    new Date(iso).toLocaleString("en-GB", { timeZone: safeZone(opts.tz), dateStyle: "medium", timeStyle: "short" });
+  const time = (iso: string) => new Date(iso).toLocaleTimeString("en-GB", { timeZone: safeZone(opts.tz), timeStyle: "short" });
   const cells = images
     .map(
       (i) => `<td style="padding:6px;width:50%;vertical-align:top">
@@ -92,3 +92,19 @@ export function buildMime(opts: { from?: string; to: string; subject: string; ht
 }
 
 const wrap = (s: string) => s.replace(/.{1,76}/g, "$&\r\n").trimEnd();
+
+/** The given IANA time zone if this runtime knows it, else UTC. */
+export function safeZone(tz: string | undefined): string {
+  if (!tz) return "UTC";
+  try {
+    new Intl.DateTimeFormat("en-GB", { timeZone: tz });
+    return tz;
+  } catch {
+    return "UTC";
+  }
+}
+
+/** "YYYY-MM-DD" of an instant in the owner's time zone (folder names, so a 2 am meeting isn't filed under the day before). */
+export function localDay(iso: string, tz: string | undefined): string {
+  return new Intl.DateTimeFormat("en-CA", { timeZone: safeZone(tz), year: "numeric", month: "2-digit", day: "2-digit" }).format(new Date(iso));
+}

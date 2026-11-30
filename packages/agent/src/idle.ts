@@ -1,4 +1,5 @@
 import { execFile } from "node:child_process";
+import { readFileSync, writeFileSync } from "node:fs";
 import { promisify } from "node:util";
 
 const exec = promisify(execFile);
@@ -72,6 +73,32 @@ export class IdleWatch {
     if (now - this.lastActivity < limit * 60_000) return false;
     await this.onIdle();
     return true;
+  }
+
+  private keepOnFile: string | null = null;
+
+  /** Load a keep-on saved before the agent restarted, and save future ones there. */
+  restoreKeepOn(file: string) {
+    this.keepOnFile = file;
+    try {
+      const v = readFileSync(file, "utf8").trim();
+      this.keepOnUntil = v === "forever" ? Number.POSITIVE_INFINITY : Number(v) || 0;
+    } catch {
+      /* nothing saved */
+    }
+  }
+
+  /** Keep the machine on until `until` (epoch ms; Infinity = until stopped; 0 = cancel). */
+  setKeepOn(until: number) {
+    this.keepOnUntil = until;
+    this.touch();
+    if (this.keepOnFile) {
+      try {
+        writeFileSync(this.keepOnFile, until === Number.POSITIVE_INFINITY ? "forever" : String(until), { mode: 0o600 });
+      } catch (e) {
+        console.warn("couldn't save keep-on", (e as Error).message);
+      }
+    }
   }
 
   /** Stop (deallocate) the machine right away. */

@@ -91,13 +91,16 @@ export function createApp(deps: AppDeps) {
   async function auth(req: Req): Promise<AuthResult> {
     const h = req.headers["authorization"] ?? req.headers["Authorization"];
     const bearer = h?.startsWith("Bearer ") ? h.slice(7).trim() : null;
-    const revoked = bearer?.startsWith("cpt_") ? await revokedIds() : new Set<string>();
+    // One read of the links per request (the app asks every few seconds).
+    const tokens = bearer?.startsWith("cpt_") ? await store.listTokens() : [];
+    const revoked = new Set(tokens.filter((t) => t.revoked).map((t) => t.id));
     // With an authenticator configured, the owner key alone is never enough: sign in at /auth/login.
     const a = await authenticate(bearer, deps.ownerTokenSha256, deps.signingKey, (id) => revoked.has(id), !deps.totpSecret, now().getTime() / 1000);
     if (a?.kind === "scoped") {
-      // best-effort lastUsedAt
-      const t = (await store.listTokens()).find((x) => x.id === a.claims.id);
-      if (t) await store.putToken({ ...t, lastUsedAt: now().toISOString() });
+      // "Last used" to the nearest 5 minutes is enough, and saves a write on almost every request.
+      const t = tokens.find((x) => x.id === a.claims.id);
+      if (t && (!t.lastUsedAt || now().getTime() - Date.parse(t.lastUsedAt) > 5 * 60_000))
+        await store.putToken({ ...t, lastUsedAt: now().toISOString() });
     }
     return a;
   }
@@ -416,13 +419,17 @@ export function createApp(deps: AppDeps) {
     const failKey = `login-fails-${who}`;
     const lockUntil = Number((await store.getFlag(lockKey)) ?? 0);
     if (now().getTime() < lockUntil) throw new HttpError(429, "Too many attempts. Try again in a few minutes.");
+    if (lockUntil) await store.setFlag(lockKey, null); // expired: don't keep the record
     const keyOk = safeEqual(await sha256Hex(input.ownerToken), deps.ownerTokenSha256.toLowerCase());
     const step = deps.totpSecret ? await totpStep(deps.totpSecret, input.code, now().getTime()) : 0;
     const lastStep = Number((await store.getFlag("totp-last-step")) ?? -1);
     const codeOk = step !== null && (!deps.totpSecret || step > lastStep); // each code works once
     if (!keyOk || !codeOk) {
-      const fails = Number((await store.getFlag(failKey)) ?? 0) + 1;
-      await store.setFlag(failKey, String(fails));
+      // "count@firstFailMs": failures more than 15 minutes old don't add up toward a lock.
+      const [n, first] = ((await store.getFlag(failKey)) ?? "0@0").split("@").map(Number) as [number, number];
+      const fresh = now().getTime() - (first || 0) < 15 * 60_000;
+      const fails = (fresh ? n || 0 : 0) + 1;
+      await store.setFlag(failKey, `${fails}@${fresh ? first : now().getTime()}`);
       if (fails >= 5) {
         await store.setFlag(lockKey, String(now().getTime() + 15 * 60_000));
         await store.setFlag(failKey, null);

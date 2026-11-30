@@ -19,6 +19,8 @@ export class ShotEngine {
   private slideTimer: NodeJS.Timeout | null = null;
   private lastHash: string | null = null;
   private lastSlideAt = 0;
+  /** Set by stop(): a random shot already in flight must not schedule the next one. */
+  private stopped = true;
   readonly shots: Screenshot[] = [];
 
   constructor(
@@ -66,7 +68,9 @@ export class ShotEngine {
   start(policy: ScreenshotPolicy) {
     this.stop();
     if (!policy.enabled) return;
+    this.stopped = false;
     const scheduleRandom = () => {
+      if (this.stopped) return;
       this.randomTimer = setTimeout(async () => {
         await this.take("random").catch((e) => console.warn("random shot failed", e));
         scheduleRandom();
@@ -98,6 +102,7 @@ export class ShotEngine {
   }
 
   stop() {
+    this.stopped = true;
     if (this.randomTimer) clearTimeout(this.randomTimer);
     if (this.slideTimer) clearInterval(this.slideTimer);
     this.randomTimer = this.slideTimer = null;

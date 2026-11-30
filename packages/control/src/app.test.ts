@@ -397,5 +397,15 @@ describe("device login (owner key + authenticator code)", () => {
       body: { ownerToken: OWNER, code: fresh, deviceName: "Tab", kind: "phone" },
     });
     expect(fromHome.status).toBe(201);
+
+    // after the lock ends, its record is removed; old failures don't count toward a new lock
+    clock = new Date(clock.getTime() + 16 * 60_000);
+    expect((await go(OWNER, "222222")).status).toBe(401);
+    expect(await store.getFlag(`login-lock-${(await sha256Hex("unknown")).slice(0, 16)}`)).toBeNull();
+    for (let i = 0; i < 3; i++) await go(OWNER, "333333");
+    clock = new Date(clock.getTime() + 20 * 60_000); // those 4 failures are now old
+    await go(OWNER, "444444");
+    const fresh2 = await totpAt(SECRET, clock.getTime());
+    expect((await go(OWNER, fresh2)).status).toBe(201); // not locked: only 1 recent failure
   });
 });

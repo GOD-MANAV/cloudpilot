@@ -27,3 +27,26 @@ export function joinStall(
         : `Couldn't get into the meeting within ${mins} minutes. Sign-in may be needed (Settings → Meeting accounts) or the link may be wrong.`,
   };
 }
+
+/** How long a due meeting may wait for the bot to finish another one before it counts as missed. */
+export const BUSY_GRACE_MS = 10 * 60_000;
+
+/**
+ * Due meetings the bot couldn't join because it was in another meeting until more than
+ * BUSY_GRACE_MS after they started. Back-to-back meetings that overlap by a few minutes
+ * still get joined once the first one ends.
+ */
+export function missedWhileBusy(
+  due: string[],
+  meetings: { id: string; startAt: string }[],
+  handled: ReadonlySet<string>,
+  busyWith: string | null,
+  now: number,
+): string[] {
+  if (!busyWith) return [];
+  return due.filter((id) => {
+    if (id === busyWith || handled.has(id)) return false;
+    const m = meetings.find((x) => x.id === id);
+    return !!m && now - Date.parse(m.startAt) > BUSY_GRACE_MS;
+  });
+}
