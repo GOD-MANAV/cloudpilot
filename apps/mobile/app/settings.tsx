@@ -265,6 +265,21 @@ export default function Settings() {
                 />
                 {advanced && profiles.data && (
                   <View style={{ gap: 10 }}>
+                    {cs.data && (
+                      <View style={{ gap: 6 }}>
+                        <T style={{ fontFamily: F.semi }}>Processor to try first</T>
+                        <Seg
+                          value={cs.data.cpu}
+                          onChange={(cpu) => run(async () => (await client!.setControlSettings({ cpu }), cs.reload()))}
+                          options={[
+                            { v: "any", label: "Any free" },
+                            { v: "amd", label: "AMD" },
+                            { v: "intel", label: "Intel" },
+                          ]}
+                        />
+                        <T v="sub">Same speed and price. If Azure has no room for one, Start uses the other automatically.</T>
+                      </View>
+                    )}
                     <SizePicker
                       label="When you start it (AI links, terminal, builds)"
                       value={profiles.data.dev}

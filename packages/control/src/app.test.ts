@@ -127,6 +127,18 @@ describe("machine", () => {
     expect((accepted.body as { power: string }).power).toBe("starting");
   });
 
+  it("orders fallback sizes by the processor preference without ever moving to a pricier tier", async () => {
+    const { fallbackSizes } = await import("./app.js");
+    expect(fallbackSizes("Standard_B2als_v2")).toEqual(["Standard_B2als_v2", "Standard_B2ls_v2", "Standard_B2s"]);
+    expect(fallbackSizes("Standard_B2als_v2", "intel")).toEqual(["Standard_B2ls_v2", "Standard_B2s", "Standard_B2als_v2"]);
+    expect(fallbackSizes("Standard_B2ls_v2", "amd")).toEqual(["Standard_B2als_v2", "Standard_B2ls_v2", "Standard_B2s"]);
+    expect(fallbackSizes("Standard_B4als_v2", "intel")).toEqual(["Standard_B4als_v2"]); // no Intel twin: keep the size
+
+    await call("PUT", "/settings", { cpu: "intel" });
+    await call("POST", "/vm/start", { purpose: "dev" });
+    expect(vm.size).toBe("Standard_B2ls_v2");
+  });
+
   it("starts a same-shape size when Azure is full, and tries the full one last next time", async () => {
     const full = new Set(["Standard_B2als_v2"]);
     const realStart = vm.start.bind(vm);
@@ -263,7 +275,7 @@ describe("meetings + tick", () => {
 
   it("only schedules new meetings by default; the default can be changed", async () => {
     const { autoJoin: _, ...plain } = meeting;
-    expect((await call("GET", "/settings")).body).toEqual({ autoStartNewMeetings: false, maxRunHours: 8 });
+    expect((await call("GET", "/settings")).body).toEqual({ autoStartNewMeetings: false, maxRunHours: 8, cpu: "any" });
     const m = (await call("POST", "/meetings", plain)).body as { autoJoin: boolean };
     expect(m.autoJoin).toBe(false);
     clock = new Date("2026-11-15T04:25:00Z");

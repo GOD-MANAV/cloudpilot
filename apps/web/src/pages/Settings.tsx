@@ -119,6 +119,20 @@ export function Settings() {
           <span className="sub" style={{ display: "block", margin: "8px 0" }}>
             The machine switches to the right size each time it starts. A running machine keeps its size until it next starts.
           </span>
+          {cs.data && (
+            <label className="field" style={{ maxWidth: 320, marginBottom: 10 }}>
+              <span>Processor to try first (if Azure has no room, Start uses the other)</span>
+              <select
+                value={cs.data.cpu}
+                disabled={busy}
+                onChange={(e) => run(async () => (await client!.setControlSettings({ cpu: e.target.value as "any" | "amd" | "intel" }), cs.reload()), "Saved")}
+              >
+                <option value="any">Any free (default)</option>
+                <option value="amd">AMD</option>
+                <option value="intel">Intel</option>
+              </select>
+            </label>
+          )}
           {profiles.data && (
             <div className="grid">
               <SizeSelect

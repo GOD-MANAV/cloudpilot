@@ -20,15 +20,15 @@ export type VmPowerState = z.infer<typeof VmPowerState>;
  * Prices API, Nov 2026). Sizes above 4 vCPU may need a quota increase on Azure for Students.
  */
 export const VM_SIZES = {
-  Standard_B2als_v2: { vcpu: 2, ramGb: 4, usdPerHour: 0.0376, label: "Everyday (2 vCPU · 4 GB)" },
-  // Same shape on Intel / older hardware: started automatically when Azure has no room for the one above.
-  Standard_B2ls_v2: { vcpu: 2, ramGb: 4, usdPerHour: 0.0416, label: "Everyday · Intel (2 vCPU · 4 GB)" },
-  Standard_B2s: { vcpu: 2, ramGb: 4, usdPerHour: 0.0416, label: "Everyday · classic (2 vCPU · 4 GB)" },
-  Standard_B2as_v2: { vcpu: 2, ramGb: 8, usdPerHour: 0.0752, label: "Roomy (2 vCPU · 8 GB)" },
-  Standard_B2s_v2: { vcpu: 2, ramGb: 8, usdPerHour: 0.0832, label: "Roomy · Intel (2 vCPU · 8 GB)" },
-  Standard_B4als_v2: { vcpu: 4, ramGb: 8, usdPerHour: 0.133, label: "Build burst (4 vCPU · 8 GB)" },
-  Standard_B4as_v2: { vcpu: 4, ramGb: 16, usdPerHour: 0.15, label: "Heavy builds (4 vCPU · 16 GB)" },
-  Standard_B8als_v2: { vcpu: 8, ramGb: 16, usdPerHour: 0.266, label: "Big compile (8 vCPU · 16 GB)" },
+  Standard_B2als_v2: { cpu: "amd", vcpu: 2, ramGb: 4, usdPerHour: 0.0376, label: "Everyday · AMD (2 vCPU · 4 GB)" },
+  // Same shapes on Intel: Start falls back across makers when Azure has no room for one.
+  Standard_B2ls_v2: { cpu: "intel", vcpu: 2, ramGb: 4, usdPerHour: 0.0416, label: "Everyday · Intel (2 vCPU · 4 GB)" },
+  Standard_B2s: { cpu: "intel", vcpu: 2, ramGb: 4, usdPerHour: 0.0416, label: "Everyday · classic (2 vCPU · 4 GB)" },
+  Standard_B2as_v2: { cpu: "amd", vcpu: 2, ramGb: 8, usdPerHour: 0.0752, label: "Roomy · AMD (2 vCPU · 8 GB)" },
+  Standard_B2s_v2: { cpu: "intel", vcpu: 2, ramGb: 8, usdPerHour: 0.0832, label: "Roomy · Intel (2 vCPU · 8 GB)" },
+  Standard_B4als_v2: { cpu: "amd", vcpu: 4, ramGb: 8, usdPerHour: 0.133, label: "Build burst (4 vCPU · 8 GB)" },
+  Standard_B4as_v2: { cpu: "amd", vcpu: 4, ramGb: 16, usdPerHour: 0.15, label: "Heavy builds (4 vCPU · 16 GB)" },
+  Standard_B8als_v2: { cpu: "amd", vcpu: 8, ramGb: 16, usdPerHour: 0.266, label: "Big compile (8 vCPU · 16 GB)" },
 } as const;
 export const VmSize = z.enum(Object.keys(VM_SIZES) as [keyof typeof VM_SIZES, ...(keyof typeof VM_SIZES)[]]);
 export type VmSize = z.infer<typeof VmSize>;
@@ -58,6 +58,8 @@ export const ControlSettings = z.object({
   autoStartNewMeetings: z.boolean().default(false),
   /** Safety stop: stop the machine after this many hours running (0 = no limit). Never during a meeting. */
   maxRunHours: z.number().int().min(0).max(24).default(8),
+  /** Which processor maker Start tries first. Either way it falls back to the other when Azure is full. */
+  cpu: z.enum(["any", "amd", "intel"]).default("any"),
 });
 export type ControlSettings = z.infer<typeof ControlSettings>;
 

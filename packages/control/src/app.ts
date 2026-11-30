@@ -70,15 +70,19 @@ const PAIR_CODE_MS = 10 * 60_000;
 const FULL_FOR_MS = 6 * 3600_000;
 
 /**
- * `want` first, then sizes with the same vCPUs and at least its memory, cheapest first.
+ * `want` first, then sizes with the same vCPUs and memory (so never pricier tiers), cheapest first.
  * A size we have no data for (as deployed) falls back to the 2-vCPU sizes.
  */
-export function fallbackSizes(want: string): string[] {
+export function fallbackSizes(want: string, cpu: ControlSettings["cpu"] = "any"): string[] {
   const w = VM_SIZES[want as VmSize] ?? { vcpu: 2, ramGb: 4 };
   const alts = (Object.keys(VM_SIZES) as VmSize[])
-    .filter((k) => k !== want && VM_SIZES[k].vcpu === w.vcpu && VM_SIZES[k].ramGb >= w.ramGb)
+    .filter((k) => k !== want && VM_SIZES[k].vcpu === w.vcpu && VM_SIZES[k].ramGb === w.ramGb)
     .sort((a, b) => VM_SIZES[a].ramGb - VM_SIZES[b].ramGb || VM_SIZES[a].usdPerHour - VM_SIZES[b].usdPerHour);
-  return [want, ...alts];
+  const all = [want, ...alts];
+  if (cpu === "any") return all;
+  // A preference, not a lock: the preferred maker's sizes first, then the other maker's.
+  const maker = (k: string) => VM_SIZES[k as VmSize]?.cpu;
+  return all.sort((a, b) => Number(maker(a) !== cpu) - Number(maker(b) !== cpu));
 }
 const monthOf =(d: Date) => d.toISOString().slice(0, 7);
 
@@ -183,10 +187,10 @@ export function createApp(deps: AppDeps) {
     // Sizes that were full in the last few hours go last, so the next start doesn't wait on them again.
     const full = JSON.parse((await store.getFlag("sizes-full")) ?? "{}") as Record<string, number>;
     const recent = (size: string) => now().getTime() - (full[size] ?? 0) < FULL_FOR_MS;
-    const candidates = fallbackSizes(want).sort((a, b) => Number(recent(a)) - Number(recent(b)));
+    const candidates = fallbackSizes(want, (await controlSettings()).cpu).sort((a, b) => Number(recent(a)) - Number(recent(b)));
     let size = s.size;
     let lastError = "";
-    for (const next of candidates.slice(0, 3)) {
+    for (const next of candidates.slice(0, 4)) {
       if (size !== next) {
         try {
           await vm.resize(next);
@@ -223,7 +227,7 @@ export function createApp(deps: AppDeps) {
     if (lastError) {
       if (lastError.startsWith("Azure couldn't switch")) throw new HttpError(409, lastError);
       if (/AllocationFailed|capacity/i.test(lastError))
-        throw new HttpError(503, `Azure has no free machines of this kind in your region right now (tried ${candidates.slice(0, 3).join(", ")}). Try again in a while.`);
+        throw new HttpError(503, `Azure has no free machines of this kind in your region right now (tried ${candidates.slice(0, 4).join(", ")}). Try again in a while.`);
       throw new HttpError(502, `Azure didn't start the machine: ${lastError}`.slice(0, 400));
     }
     await store.setFlag("running-since", String(now().getTime())); // the safety-stop clock
