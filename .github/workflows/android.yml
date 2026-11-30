@@ -26,6 +26,8 @@ jobs:
       CI: "1"
       NODE_ENV: production
       HAS_KEYSTORE: ${{ secrets.ANDROID_KEYSTORE_BASE64 != '' }}
+      # Baked into the app so "Check for updates" can tell this build from the published one.
+      EXPO_PUBLIC_BUILD_SHA: ${{ github.sha }}
     steps:
       - uses: actions/checkout@v4
 

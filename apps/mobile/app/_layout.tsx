@@ -8,9 +8,10 @@ import * as SplashScreen from "expo-splash-screen";
 import { StatusBar } from "expo-status-bar";
 import * as SystemUI from "expo-system-ui";
 import { useEffect, useRef, useState } from "react";
-import { AppState, View } from "react-native";
+import { Alert, AppState, Platform, View } from "react-native";
 import { SafeAreaProvider, useSafeAreaInsets } from "react-native-safe-area-context";
 import { SessionProvider, useSession } from "../src/session";
+import { checkForUpdate, downloadAndInstall, shortSha } from "../src/update";
 import { Btn, Logo, T } from "../src/ui";
 
 void SplashScreen.preventAutoHideAsync();
@@ -52,8 +53,39 @@ function LockGate({ children }: { children: React.ReactNode }) {
   );
 }
 
+/** When was the last automatic update check (once per 6 h, on launch and when the app returns). */
+let lastUpdateCheck = 0;
+
+/** Offers a newer app build when one is published (Settings → App updates turns this off). */
+function useAutoUpdateCheck() {
+  const { session, prefs } = useSession();
+  useEffect(() => {
+    if (Platform.OS !== "android" || !session || !prefs.autoUpdateCheck) return;
+    const check = async () => {
+      if (Date.now() - lastUpdateCheck < 6 * 3600_000) return;
+      lastUpdateCheck = Date.now();
+      const u = await checkForUpdate().catch(() => null);
+      if (!u?.available || !u.apkUrl) return;
+      Alert.alert("Update available", `A newer CloudPilot (${shortSha(u.latestSha)}) is ready. Download and install it now? Your sign-in stays.`, [
+        { text: "Later", style: "cancel" },
+        {
+          text: "Install",
+          onPress: () => {
+            Alert.alert("Downloading the update…", "Android's installer opens when it's ready. Tap Install there.");
+            void downloadAndInstall(u.apkUrl!).catch((e: Error) => Alert.alert("Update failed", e.message));
+          },
+        },
+      ]);
+    };
+    void check();
+    const sub = AppState.addEventListener("change", (s) => s === "active" && void check());
+    return () => sub.remove();
+  }, [session, prefs.autoUpdateCheck]);
+}
+
 function Root() {
   const { ready, session, c, dark } = useSession();
+  useAutoUpdateCheck();
   const segments = useSegments();
   const insets = useSafeAreaInsets();
   // Screens outside the tabs: keep their bottom bars above the phone's navigation buttons.

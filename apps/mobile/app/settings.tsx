@@ -8,6 +8,7 @@ import { SafeAreaView } from "react-native-safe-area-context";
 import { useAction, usePoll } from "../src/hooks";
 import { Cols, MaxWidth } from "../src/layout";
 import { useSession } from "../src/session";
+import { BUILD_SHA, checkForUpdate, downloadAndInstall, shortSha, type UpdateInfo } from "../src/update";
 import { Btn, Card, Chip, Empty, F, Icon, Row, Seg, T, Toggle } from "../src/ui";
 
 function Stepper({ value, options, onChange, fmt, label }: { value: number; options: number[]; onChange: (n: number) => void; fmt: (n: number) => string; label: string }) {
@@ -58,6 +59,69 @@ function SizePicker({ label, value, deployed, disabled, onChange }: { label: str
         </Pressable>
       ))}
     </View>
+  );
+}
+
+/** Settings → App updates: check GitHub for a newer build, download it and open Android's installer. */
+function AppUpdates() {
+  const { c, prefs, setPrefs } = useSession();
+  const [info, setInfo] = useState<UpdateInfo | null>(null);
+  const [state, setState] = useState<"idle" | "checking" | "downloading" | "error">("idle");
+  const [progress, setProgress] = useState(0);
+  const [error, setError] = useState<string | null>(null);
+  const check = async () => {
+    setState("checking");
+    setError(null);
+    try {
+      setInfo(await checkForUpdate());
+      setState("idle");
+    } catch (e) {
+      setError((e as Error).message);
+      setState("error");
+    }
+  };
+  const install = async () => {
+    if (!info?.apkUrl) return;
+    setState("downloading");
+    setProgress(0);
+    try {
+      await downloadAndInstall(info.apkUrl, setProgress);
+      setState("idle");
+    } catch (e) {
+      setError((e as Error).message);
+      setState("error");
+    }
+  };
+  return (
+    <Card style={{ gap: 0 }}>
+      <T v="label" style={{ marginBottom: 4 }}>
+        App updates
+      </T>
+      <T v="sub">This app: build {shortSha(BUILD_SHA)}</T>
+      <Row
+        first
+        title="Check for updates automatically"
+        sub="When the app opens, at most every 6 hours. It asks before installing."
+        right={<Toggle value={prefs.autoUpdateCheck} onChange={(v) => setPrefs({ autoUpdateCheck: v })} label="Check for updates automatically" />}
+      />
+      <View style={{ gap: 8, paddingTop: 8 }}>
+        {info && (
+          <T v="sub" color={info.available ? c.okText : undefined}>
+            {info.available
+              ? `Update ready: build ${shortSha(info.latestSha)}${info.apkBytes ? ` · ${Math.round(info.apkBytes / 1e6)} MB` : ""}`
+              : "You have the latest version."}
+          </T>
+        )}
+        {state === "downloading" && <T v="sub">Downloading… {Math.round(progress * 100)}%. Android's installer opens when it's done; tap Install there.</T>}
+        {error && <T v="sub" color={c.dangerText}>{error}</T>}
+        {info?.available ? (
+          <Btn label="Download and install" icon="power" busy={state === "downloading"} onPress={() => void install()} />
+        ) : (
+          <Btn kind="secondary" label="Check for updates" busy={state === "checking"} onPress={() => void check()} />
+        )}
+        <T v="sub">The first time, Android asks to let CloudPilot install apps: allow it once. Your sign-in and settings stay.</T>
+      </View>
+    </Card>
   );
 }
 
@@ -129,6 +193,8 @@ export default function Settings() {
                   ))}
                 </View>
               </Card>
+
+              <AppUpdates />
 
               <Card style={{ gap: 0 }}>
                 <T v="label" style={{ marginBottom: 4 }}>

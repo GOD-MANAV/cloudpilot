@@ -12,11 +12,13 @@ interface Prefs {
   theme: ThemeName | "system";
   accent: string;
   biometricLock: boolean;
+  /** Look for a newer app build on launch and every 6 hours. */
+  autoUpdateCheck: boolean;
 }
 
 const SESSION_KEY = "cp.session";
 const PREFS_KEY = "cp.prefs";
-const DEFAULT_PREFS: Prefs = { theme: "system", accent: "#6553F5", biometricLock: true };
+const DEFAULT_PREFS: Prefs = { theme: "system", accent: "#6553F5", biometricLock: true, autoUpdateCheck: true };
 
 interface Ctx {
   ready: boolean;
