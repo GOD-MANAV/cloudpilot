@@ -86,7 +86,8 @@ export function parsePairingUri(uri: string): { controlUrl: string; ownerToken: 
     const u = new URL(uri);
     const c = u.searchParams.get("c");
     const k = u.searchParams.get("k");
-    if (!c || !k || !c.startsWith("https://")) return null;
+    // A real control address has a dotted host (…azurewebsites.net); "https:///api" parses as host "api".
+    if (!c || !k || !c.startsWith("https://") || !new URL(c).hostname.includes(".")) return null;
     return { controlUrl: c, ownerToken: k };
   } catch {
     return null;

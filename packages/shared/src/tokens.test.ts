@@ -49,5 +49,6 @@ describe("totp", () => {
       controlUrl: "https://x.azurewebsites.net/api",
       ownerToken: "cp_abc",
     });
+    expect(parsePairingUri("cloudpilot://pair?c=https%3A%2F%2F%2Fapi&k=cp_abc")).toBeNull(); // empty host
   });
 });

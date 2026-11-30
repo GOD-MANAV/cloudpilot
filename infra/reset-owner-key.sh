@@ -9,7 +9,10 @@ PREFIX="${CP_PREFIX:-cloudpilot}"
 
 FUNC=$(az functionapp list -g "$RG" --query "[?starts_with(name, '${PREFIX}-ctl-')].name | [0]" -o tsv)
 [[ -n "$FUNC" ]] || { echo "No CloudPilot control plane found in resource group $RG." >&2; exit 1; }
-HOST=$(az functionapp show -g "$RG" -n "$FUNC" --query defaultHostName -o tsv)
+# Flex Consumption apps don't always fill defaultHostName at the top level.
+HOST=$(az functionapp show -g "$RG" -n "$FUNC" --query "defaultHostName || properties.defaultHostName || hostNames[0]" -o tsv 2>/dev/null || true)
+[[ "$HOST" == *.* ]] || HOST=$(az resource show -g "$RG" -n "$FUNC" --resource-type Microsoft.Web/sites --query "properties.defaultHostName || properties.hostNames[0]" -o tsv 2>/dev/null || true)
+[[ "$HOST" == *.* ]] || { echo "Couldn't read the control plane's address for $FUNC. Nothing was changed." >&2; exit 1; }
 CONTROL_URL="https://$HOST/api"
 
 OWNER_TOKEN="cp_$(openssl rand -hex 24)"
