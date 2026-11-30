@@ -87,6 +87,12 @@ jobs:
           name: CloudPilot-apk-${{ github.run_number }}
           path: out/CloudPilot.apk
 
+      - name: Point the android-latest tag at this build
+        # Otherwise the release page keeps showing the commit it was first created from.
+        run: |
+          git tag -f android-latest "$GITHUB_SHA"
+          git push -f origin refs/tags/android-latest
+
       - name: Publish to the "latest" release
         uses: softprops/action-gh-release@3bb12739c298aeb8a4eeaf626c5b8d85266b0e65 # v2
         with:
