@@ -264,6 +264,11 @@ export class CloudPilotClient {
   createToken(input: CreateTokenInput) {
     return this.ctl(CreatedToken, "/tokens", { method: "POST", body: JSON.stringify(input) });
   }
+  /** One-time code (10 min) another device uses instead of the owner key, plus the authenticator code. */
+  async pairCode(): Promise<{ code: string; expiresAt: string; uri: string }> {
+    const r = await this.ctl(z.object({ code: z.string(), expiresAt: z.string() }), "/auth/pair-code", { method: "POST" });
+    return { ...r, uri: `cloudpilot://pair?c=${encodeURIComponent(this.opts.controlUrl)}&k=${r.code}` };
+  }
   revokeToken(id: string) {
     return this.ctl(null, `/tokens/${encodeURIComponent(id)}`, { method: "DELETE" });
   }

@@ -408,4 +408,24 @@ describe("device login (owner key + authenticator code)", () => {
     const fresh2 = await totpAt(SECRET, clock.getTime());
     expect((await go(OWNER, fresh2)).status).toBe(201); // not locked: only 1 recent failure
   });
+
+  it("adds a device with a one-time code instead of the owner key", async () => {
+    const { totpAt } = await import("@cloudpilot/shared");
+    const app = createApp({ store, vm, ownerTokenSha256: await sha256Hex(OWNER), signingKey: KEY, totpSecret: SECRET, budgetUsd: 8, prejoinMinutes: 8, now: () => clock });
+    const step = () => (clock = new Date(clock.getTime() + 30_000)); // a fresh authenticator code each time
+    const go = async (ownerToken: string) =>
+      app.handle({ method: "POST", path: "/auth/login", headers: { "x-client-ip": "198.51.100.9" }, body: { ownerToken, code: await totpAt(SECRET, step().getTime()), deviceName: "Tab", kind: "phone" } });
+    const signedIn = (await go(OWNER)).body as { token: string };
+    const auth = { authorization: `Bearer ${signedIn.token}` };
+
+    expect((await app.handle({ method: "POST", path: "/auth/pair-code", headers: {} })).status).toBe(401);
+    const made = await app.handle({ method: "POST", path: "/auth/pair-code", headers: auth });
+    const { code } = made.body as { code: string };
+    expect((await go(code)).status).toBe(201);
+    expect((await go(code)).status).toBe(401); // works once
+
+    const late = ((await app.handle({ method: "POST", path: "/auth/pair-code", headers: auth })).body as { code: string }).code;
+    clock = new Date(clock.getTime() + 11 * 60_000);
+    expect((await go(late)).status).toBe(401); // expired
+  });
 });

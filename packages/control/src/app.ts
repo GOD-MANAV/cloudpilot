@@ -65,7 +65,8 @@ class HttpError extends Error {
   }
 }
 
-const monthOf = (d: Date) => d.toISOString().slice(0, 7);
+const PAIR_CODE_MS = 10 * 60_000;
+const monthOf =(d: Date) => d.toISOString().slice(0, 7);
 
 /** Meetings the VM should be on for, right now. */
 export function dueMeetings(meetings: Meeting[], now: Date, prejoinMinutes: number): Meeting[] {
@@ -206,6 +207,15 @@ export function createApp(deps: AppDeps) {
     if (method === "POST" && path === "/auth/login") return login(req.body, clientKey(req));
 
     const a = await auth(req);
+
+    // "Add a device": a one-time code that stands in for the owner key at sign-in, for 10 minutes.
+    if (method === "POST" && path === "/auth/pair-code") {
+      need(a, "owner");
+      const code = "cpp_" + Array.from(globalThis.crypto.getRandomValues(new Uint8Array(12)), (b) => b.toString(16).padStart(2, "0")).join("");
+      const expiresAt = new Date(now().getTime() + PAIR_CODE_MS);
+      await store.setFlag("pair-code", `${await sha256Hex(code)}@${expiresAt.getTime()}`);
+      return ok({ code, expiresAt: expiresAt.toISOString() });
+    }
 
     // ---------------- machine
     if (seg[0] === "vm") {
@@ -420,7 +430,10 @@ export function createApp(deps: AppDeps) {
     const lockUntil = Number((await store.getFlag(lockKey)) ?? 0);
     if (now().getTime() < lockUntil) throw new HttpError(429, "Too many attempts. Try again in a few minutes.");
     if (lockUntil) await store.setFlag(lockKey, null); // expired: don't keep the record
-    const keyOk = safeEqual(await sha256Hex(input.ownerToken), deps.ownerTokenSha256.toLowerCase());
+    const given = await sha256Hex(input.ownerToken);
+    const [pairSha, pairUntil] = ((await store.getFlag("pair-code")) ?? "@0").split("@");
+    const byPairCode = !!pairSha && now().getTime() < Number(pairUntil) && safeEqual(given, pairSha);
+    const keyOk = byPairCode || safeEqual(given, deps.ownerTokenSha256.toLowerCase());
     const step = deps.totpSecret ? await totpStep(deps.totpSecret, input.code, now().getTime()) : 0;
     const lastStep = Number((await store.getFlag("totp-last-step")) ?? -1);
     const codeOk = step !== null && (!deps.totpSecret || step > lastStep); // each code works once
@@ -438,6 +451,7 @@ export function createApp(deps: AppDeps) {
       throw new HttpError(401, "Wrong owner key or authenticator code (each code works once).");
     }
     await store.setFlag(failKey, null);
+    if (byPairCode) await store.setFlag("pair-code", null); // works once
     if (deps.totpSecret) await store.setFlag("totp-last-step", String(step));
     const created = now();
     const ttlHours = input.kind === "phone" ? 24 * 30 : 12;

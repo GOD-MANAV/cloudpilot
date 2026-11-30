@@ -2,8 +2,10 @@ import { ACCENTS, VM_SIZES, hoursLeftAt, type AgentSettings, type VmSize } from 
 import * as Clipboard from "expo-clipboard";
 import * as ImagePicker from "expo-image-picker";
 import { router } from "expo-router";
+import QRCode from "qrcode";
 import { useEffect, useState } from "react";
 import { Alert, Linking, Pressable, ScrollView, TextInput, View } from "react-native";
+import { SvgXml } from "react-native-svg";
 import { SafeAreaView } from "react-native-safe-area-context";
 import { useAction, usePoll } from "../src/hooks";
 import { Cols, MaxWidth } from "../src/layout";
@@ -125,6 +127,36 @@ function AppUpdates() {
   );
 }
 
+/** Settings → Add a device: a one-time QR (10 min) another phone scans; it still needs the authenticator code. */
+function AddDevice() {
+  const { client, c } = useSession();
+  const [pair, setPair] = useState<{ uri: string; code: string; expiresAt: string; svg: string } | null>(null);
+  const { busy, run } = useAction();
+  const make = () =>
+    run(async () => {
+      const p = await client!.pairCode();
+      setPair({ ...p, svg: await QRCode.toString(p.uri, { type: "svg", margin: 2 }) });
+    });
+  const until = pair && new Date(pair.expiresAt).toLocaleTimeString([], { hour: "2-digit", minute: "2-digit" });
+  return (
+    <Card>
+      <T v="label">Add a device</T>
+      <T v="sub">Shows a QR code that works once, for 10 minutes. On the new phone, tap Scan pairing QR, then enter your authenticator code.</T>
+      {pair && (
+        <>
+          <View style={{ alignSelf: "center", padding: 8, borderRadius: 12, backgroundColor: "#fff" }}>
+            <SvgXml xml={pair.svg} width={220} height={220} />
+          </View>
+          <T v="sub">Valid until {until}. For a browser, paste this link on the sign-in page instead:</T>
+          <Btn kind="secondary" icon="copy" label="Copy sign-in link" onPress={() => void Clipboard.setStringAsync(pair.uri)} />
+        </>
+      )}
+      <Btn kind={pair ? "secondary" : "primary"} label={pair ? "New code" : "Show QR code"} busy={busy} onPress={make} />
+      {pair && <T v="sub" color={c.textSubtle}>Making a new code cancels the old one.</T>}
+    </Card>
+  );
+}
+
 export default function Settings() {
   const { client, c, prefs, setPrefs, signOut } = useSession();
   const vm = usePoll(() => client!.vmStatus(), 20_000);
@@ -196,6 +228,8 @@ export default function Settings() {
 
               <AppUpdates />
 
+              <AddDevice />
+
               <Card style={{ gap: 0 }}>
                 <T v="label" style={{ marginBottom: 4 }}>
                   Security
@@ -205,7 +239,7 @@ export default function Settings() {
                 <Row
                   title="Sign out of this phone"
                   onPress={() =>
-                    Alert.alert("Sign out?", "You'll need the pairing QR and an authenticator code to sign in again.", [
+                    Alert.alert("Sign out?", "To sign in again you'll need an authenticator code (and a new QR from Add a device if this phone was added with one).", [
                       { text: "Cancel", style: "cancel" },
                       { text: "Sign out", style: "destructive", onPress: () => void signOut() },
                     ])

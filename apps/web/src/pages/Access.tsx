@@ -1,4 +1,5 @@
 import { NEVER_EXPIRES_HOURS, type TokenScope } from "@cloudpilot/shared";
+import QRCode from "qrcode";
 import { useState } from "react";
 import { useApi, useAction, usePoll } from "../api";
 import { Icon } from "../ui";
@@ -32,6 +33,7 @@ export function Access() {
   const [scopes, setScopes] = useState<TokenScope[]>(["mcp"]);
   const [ttl, setTtl] = useState(24);
   const [created, setCreated] = useState<string | null>(null);
+  const [pair, setPair] = useState<{ uri: string; expiresAt: string; qr: string } | null>(null);
 
   const fqdn = vm.data?.fqdn ?? "<your-machine>.cloudapp.azure.com";
   const copy = (t: string) => navigator.clipboard.writeText(t).then(() => toast("Copied"));
@@ -137,6 +139,40 @@ export function Access() {
           </div>
         )}
       </form>
+
+      <section className="card">
+        <h2>Add a device</h2>
+        <span className="sub">
+          A QR code that works once, for 10 minutes. On the new phone tap <b>Scan pairing QR</b>; in a new browser paste the link on the sign-in page.
+          Either way it still asks for your authenticator code.
+        </span>
+        {pair && (
+          <>
+            <img src={pair.qr} alt="Pairing QR code" width={220} height={220} style={{ alignSelf: "center", background: "#fff", borderRadius: 12, padding: 8 }} />
+            <span className="sub">Valid until {new Date(pair.expiresAt).toLocaleTimeString([], { hour: "2-digit", minute: "2-digit" })}. Making a new code cancels this one.</span>
+            <div style={{ display: "flex", gap: 8 }}>
+              <code style={{ flex: 1, wordBreak: "break-all" }}>{pair.uri}</code>
+              <button type="button" className="btn btn-secondary btn-sm" onClick={() => copy(pair.uri)} aria-label="Copy sign-in link">
+                <Icon name="copy" size={16} />
+              </button>
+            </div>
+          </>
+        )}
+        <div>
+          <button
+            className={pair ? "btn btn-secondary" : "btn btn-primary"}
+            disabled={busy}
+            onClick={() =>
+              run(async () => {
+                const p = await client!.pairCode();
+                setPair({ ...p, qr: await QRCode.toDataURL(p.uri, { margin: 1, width: 440 }) });
+              })
+            }
+          >
+            {pair ? "New code" : "Show QR code"}
+          </button>
+        </div>
+      </section>
 
       {[
         { title: "Access links", list: links, empty: "No active links." },

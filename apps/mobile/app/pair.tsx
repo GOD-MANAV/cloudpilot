@@ -58,7 +58,9 @@ export default function Pair() {
         deviceName: Device.modelName ?? "Android phone",
         kind: "phone",
       });
-      await SecureStore.setItemAsync(PAIRING_KEY, JSON.stringify({ controlUrl: url, ownerKey: ownerKey.trim() }));
+      // A one-time "Add a device" code (cpp_…) can't be reused, so only the owner key is remembered.
+      const key = ownerKey.trim().startsWith("cpp_") ? "" : ownerKey.trim();
+      await SecureStore.setItemAsync(PAIRING_KEY, JSON.stringify({ controlUrl: url, ownerKey: key }));
       await signIn({ controlUrl: url, token: r.token, expiresAt: r.info.expiresAt });
       router.replace("/");
     } catch (e) {
@@ -92,7 +94,7 @@ export default function Pair() {
               ) : paired ? (
                 <T v="sub">Paired with {new URL(controlUrl).host}</T>
               ) : (
-                <T v="sub">Scan the pairing QR code printed at the end of the Azure setup script.</T>
+                <T v="sub">Scan the QR from Settings → Add a device on a signed-in phone or browser, or the one printed by the Azure setup script.</T>
               )}
               <Btn
                 kind={paired ? "secondary" : "primary"}

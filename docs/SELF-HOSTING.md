@@ -45,6 +45,8 @@ The script prints two QR codes:
 
 The owner key is shown once, so keep it in a password manager. Signing in needs both the key and a fresh code, and 5 wrong attempts from the same network lock sign-in from there for 15 minutes.
 
+**More devices:** you don't need the terminal again. On any signed-in device open **Settings → Add a device** (phone) or **AI access → Add a device** (web). It shows a QR code that works once, for 10 minutes, and never contains your owner key. Scan it from the new phone (or paste its link on the web sign-in page), then enter your authenticator code. A phone also remembers its pairing, so signing in again later needs only the 6-digit code.
+
 ### Updating later
 Run the same command again from the cloned folder (`git pull` first to get the latest code). The script sees the existing deployment and **keeps your keys, address and machine**. It only:
 - republishes the control plane (the Azure Function);
@@ -125,3 +127,4 @@ Revoke a link at any time. Revocation reaches the VM within 30 seconds.
 | Meet says "You can't join this video call" | Sign in to Google in the VM's Chrome (step 2), or ask the host to allow guests |
 | Drive or email stopped after a week | Your OAuth app is still in *Testing*. Publish it and reconnect |
 | App says "budget reached" | Settings → Budget → *Allow this month*, or re-run `CP_BUDGET_USD=<dollars> bash infra/bootstrap.sh` |
+| Lost the owner key (`~/cloudpilot-credentials.txt` is gone) and no device is signed in | In Cloud Shell: `curl -fsSL https://raw.githubusercontent.com/<you>/cloudpilot/main/infra/reset-owner-key.sh \| bash`. It sets a new owner key and prints its pairing QR; your authenticator, devices and links keep working |
