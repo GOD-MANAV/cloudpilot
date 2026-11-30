@@ -87,7 +87,7 @@ export default function Meetings() {
             ]}
           />
           <ErrorText text={list.error} />
-          {items.length === 0 && <Empty text={tab === "upcoming" ? "Nothing scheduled. Tap Add, or import your Teams/Outlook calendar below." : "No past meetings yet."} />}
+          {items.length === 0 && <Empty text={tab === "upcoming" ? "Nothing scheduled. Tap Add, or import your Google or Outlook calendar below." : "No past meetings yet."} />}
           {[...groups.entries()].map(([day, ms]) => (
             <View key={day} style={{ gap: 10 }}>
               <T v="label">{day}</T>
@@ -113,14 +113,16 @@ export default function Meetings() {
 
           <Card>
             <T v="h3">Import your calendar</T>
+            <T v="sub">Paste your calendar's private link once. CloudPilot checks it every hour by itself; imported meetings are scheduled only.</T>
             <T v="sub">
-              In Outlook: Settings → Calendar → Shared calendars → Publish a calendar → copy the ICS link. CloudPilot checks it every hour; imported meetings start with
-              auto-join off.
+              • Google Calendar (on a computer): calendar.google.com → ⚙ Settings → click your calendar on the left → “Integrate calendar” → copy “Secret address in iCal
+              format”.
             </T>
+            <T v="sub">• Outlook / Teams: Settings → Calendar → Shared calendars → Publish a calendar → copy the ICS link.</T>
             <TextInput
               value={ics}
               onChangeText={setIcs}
-              placeholder="https://outlook.office365.com/owa/calendar/…/calendar.ics"
+              placeholder="https://calendar.google.com/calendar/ical/…/basic.ics"
               placeholderTextColor={c.textSubtle}
               autoCapitalize="none"
               keyboardType="url"

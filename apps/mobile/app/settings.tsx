@@ -5,10 +5,10 @@ import { router } from "expo-router";
 import { useEffect, useState } from "react";
 import { Alert, Linking, Pressable, ScrollView, TextInput, View } from "react-native";
 import { SafeAreaView } from "react-native-safe-area-context";
-import { useAction, usePoll } from "../../src/hooks";
-import { Cols, MaxWidth } from "../../src/layout";
-import { useSession } from "../../src/session";
-import { Btn, Card, Chip, Empty, F, Icon, Row, Seg, T, Toggle } from "../../src/ui";
+import { useAction, usePoll } from "../src/hooks";
+import { Cols, MaxWidth } from "../src/layout";
+import { useSession } from "../src/session";
+import { Btn, Card, Chip, Empty, F, Icon, Row, Seg, T, Toggle } from "../src/ui";
 
 function Stepper({ value, options, onChange, fmt, label }: { value: number; options: number[]; onChange: (n: number) => void; fmt: (n: number) => string; label: string }) {
   const { c } = useSession();
@@ -87,7 +87,7 @@ export default function Settings() {
   const al = s?.autoLeave;
 
   return (
-    <SafeAreaView edges={["top"]} style={{ flex: 1, backgroundColor: c.bg }}>
+    <SafeAreaView edges={["top", "bottom"]} style={{ flex: 1, backgroundColor: c.bg }}>
       <ScrollView contentContainerStyle={{ padding: 20, paddingBottom: 40 }} keyboardShouldPersistTaps="handled">
         <MaxWidth>
           <View style={{ flexDirection: "row", alignItems: "center", gap: 8 }}>
@@ -224,6 +224,15 @@ export default function Settings() {
                     options={[10, 20, 30, 60, 120, 0]}
                     fmt={(n) => (n === 0 ? "Never" : `${n} min`)}
                     onChange={(n) => save({ idleMinutes: n })}
+                  />
+                )}
+                {s && (
+                  <Stepper
+                    label="When kept on, still stop after idle for"
+                    value={s.keepOnIdleMinutes ?? 60}
+                    options={[30, 60, 120, 240, 0]}
+                    fmt={(n) => (n === 0 ? "Never" : n < 60 ? `${n} min` : `${n / 60} h`)}
+                    onChange={(n) => save({ keepOnIdleMinutes: n })}
                   />
                 )}
                 <Btn

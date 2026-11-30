@@ -437,7 +437,22 @@ export async function buildServer(d: ServerDeps) {
       a?.kind === "scoped"
         ? { id: a.claims.id, label: control.labels.get(a.claims.id) ?? `Link ${a.claims.id}` }
         : { id: "owner", label: "Owner key" };
-    const server = buildMcpServer({ sandbox, fqdn: cfg.fqdn, onActivity: () => idle.touch(), activity: d.activity, actor });
+    // Links with the "Start/stop" permission also get power tools (owner sessions too).
+    const machine = hasScope(a, "machine")
+      ? {
+          controlUrl: cfg.controlUrl,
+          keepOn: (hours: number | "forever") => {
+            idle.keepOnUntil = hours === "forever" ? Number.POSITIVE_INFINITY : hours > 0 ? Date.now() + hours * 3600_000 : 0;
+            idle.touch();
+          },
+          stop: async () => {
+            if (bot.busy) return "Not stopped: a meeting is running on this machine.";
+            setTimeout(() => void idle.stopNow().catch((e) => console.error("stop", e)), 1500).unref();
+            return "Stopping the machine in a few seconds. Start it again from the CloudPilot app or the control plane.";
+          },
+        }
+      : undefined;
+    const server = buildMcpServer({ sandbox, fqdn: cfg.fqdn, onActivity: () => idle.touch(), activity: d.activity, actor, machine });
     const transport = new StreamableHTTPServerTransport({ sessionIdGenerator: undefined, enableJsonResponse: true });
     reply.hijack();
     reply.raw.on("close", () => {

@@ -1,4 +1,4 @@
-import type { TokenScope } from "@cloudpilot/shared";
+import { NEVER_EXPIRES_HOURS, type TokenScope } from "@cloudpilot/shared";
 import { useState } from "react";
 import { useApi, useAction, usePoll } from "../api";
 import { Icon } from "../ui";
@@ -19,6 +19,7 @@ const TTLS = [
 function left(iso: string) {
   const h = (Date.parse(iso) - Date.now()) / 3600_000;
   if (h <= 0) return "expired";
+  if (h > 24 * 365 * 5) return "until revoked";
   return h >= 48 ? `${Math.round(h / 24)} days left` : h >= 1 ? `${Math.round(h)} h left` : `${Math.round(h * 60)} min left`;
 }
 
@@ -93,6 +94,26 @@ export function Access() {
               </button>
             ))}
           </div>
+          <label className="field" style={{ minWidth: 220 }}>
+            <span>Or custom</span>
+            <select
+              aria-label="Custom expiry"
+              value={TTLS.some((t) => t.h === ttl) ? "" : String(ttl)}
+              onChange={(e) => {
+                const v = e.target.value;
+                if (v === "never") return setTtl(NEVER_EXPIRES_HOURS);
+                if (v === "hours" || v === "days") {
+                  const n = Number(prompt(v === "days" ? "Number of days (1–3650)" : "Number of hours") ?? "");
+                  if (n >= 1) setTtl(Math.min(NEVER_EXPIRES_HOURS, Math.round(n) * (v === "days" ? 24 : 1)));
+                }
+              }}
+            >
+              <option value="">{TTLS.some((t) => t.h === ttl) ? "Choose…" : ttl >= NEVER_EXPIRES_HOURS ? "Until I revoke it" : `${ttl} hours`}</option>
+              <option value="hours">A number of hours…</option>
+              <option value="days">A number of days…</option>
+              <option value="never">Until I revoke it</option>
+            </select>
+          </label>
           <button className="btn btn-primary" disabled={busy || !scopes.length}>
             Create link
           </button>

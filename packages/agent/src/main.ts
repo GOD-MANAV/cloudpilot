@@ -31,6 +31,7 @@ const accounts = new Accounts(cfg.dataDir, bot);
 
 function applySettings(s: Awaited<ReturnType<typeof settings.read>>) {
   idle.idleMinutes = s.idleMinutes ?? cfg.idleMinutes;
+  idle.keepOnIdleMinutes = s.keepOnIdleMinutes;
 }
 applySettings(await settings.read());
 

@@ -42,7 +42,9 @@ export class IdleWatch {
     const idleMs = Date.now() - this.lastActivity;
     return {
       idleMinutes: Math.floor(idleMs / 60_000),
-      shutdownInMinutes: this.idleMinutes > 0 ? Math.max(0, this.idleMinutes - Math.floor(idleMs / 60_000)) : null,
+      shutdownInMinutes: ((limit) => (limit > 0 ? Math.max(0, limit - Math.floor(idleMs / 60_000)) : null))(
+        Date.now() < this.keepOnUntil ? this.keepOnIdleMinutes : this.idleMinutes,
+      ),
       holds: Object.fromEntries(this.holds),
       keepOnUntil: Number.isFinite(this.keepOnUntil) && this.keepOnUntil > Date.now() ? new Date(this.keepOnUntil).toISOString() : null,
       /** Kept on until someone presses Stop. */
@@ -50,17 +52,31 @@ export class IdleWatch {
     };
   }
 
+  /**
+   * While "kept on", the machine still turns off after this many idle minutes, so a
+   * forgotten keep-on can't run for days (0 = never). Set from Settings; default 60.
+   */
+  keepOnIdleMinutes = 60;
+
   /** Exposed for tests. */
   async check(now = Date.now()): Promise<boolean> {
-    if (this.idleMinutes <= 0 || this.holds.size > 0 || now < this.keepOnUntil) return false;
+    if (this.holds.size > 0) return false;
+    const keptOn = now < this.keepOnUntil;
+    const limit = keptOn ? this.keepOnIdleMinutes : this.idleMinutes;
+    if (limit <= 0) return false;
     // Busy compiles/tests count as activity even with nobody connected.
     if ((await this.loadAvg()) > 0.6) {
       this.lastActivity = now;
       return false;
     }
-    if (now - this.lastActivity < this.idleMinutes * 60_000) return false;
+    if (now - this.lastActivity < limit * 60_000) return false;
     await this.onIdle();
     return true;
+  }
+
+  /** Stop (deallocate) the machine right away. */
+  stopNow(): Promise<void> {
+    return this.onIdle();
   }
 
   start() {

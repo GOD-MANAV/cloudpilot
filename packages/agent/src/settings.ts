@@ -71,6 +71,8 @@ export const Settings = z.object({
   autoLeave: AutoLeave.default(AutoLeave.parse({})),
   /** Minutes of inactivity before the machine stops itself (overrides the deploy default). */
   idleMinutes: z.number().int().min(0).max(240).optional(),
+  /** While kept on ("Keep on…", incl. until stopped), still stop after this many idle minutes. 0 = never. */
+  keepOnIdleMinutes: z.number().int().min(0).max(24 * 60).default(60),
   /**
    * Phone notifications via ntfy (free, no account): install the "ntfy" app and
    * subscribe to this topic. The topic is random, so treat it like a password.

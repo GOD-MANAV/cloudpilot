@@ -13,6 +13,16 @@ export interface McpDeps {
   /** Live activity feed shown in the app (optional in tests). */
   activity?: ActivityLog;
   actor?: { id: string; label: string };
+  /**
+   * Power controls, given only to links with the "Start/stop" (machine) permission.
+   * Starting can't happen here (a stopped machine has no MCP), so the instructions
+   * tell the AI how to start it through the control plane with the same link.
+   */
+  machine?: {
+    keepOn(hours: number | "forever"): void;
+    stop(): Promise<string>;
+    controlUrl: string;
+  };
 }
 
 const MAX_OUTPUT = 100_000;
@@ -93,9 +103,35 @@ export function buildMcpServer(deps: McpDeps): McpServer {
       instructions:
         `You are connected to a CloudPilot Linux machine (${deps.fqdn}, Ubuntu 24.04, Node 22, Python 3, git). ` +
         `Use run_command for builds/tests (it runs in bash -lc). Home is ${home}; you run as an unprivileged user without sudo. ` +
-        "The machine auto-stops when idle; long jobs keep it awake.",
+        "The machine auto-stops when idle; long jobs keep it awake." +
+        (deps.machine
+          ? ` This link may control power: use machine_keep_on before long jobs and machine_stop when done. ` +
+            `To start a stopped machine, call the control plane with this same link: ` +
+            `POST ${deps.machine.controlUrl}/vm/start with header "Authorization: Bearer <this link's token>", then wait about a minute.`
+          : ""),
     },
   );
+
+  if (deps.machine) {
+    const m = deps.machine;
+    server.registerTool(
+      "machine_keep_on",
+      {
+        description: "Keep the cloud machine on even when it looks idle, for a number of hours (1-24), or 0 to cancel.",
+        inputSchema: { hours: z.number().min(0).max(24) },
+      },
+      async ({ hours }) =>
+        logged("machine_keep_on", `keep on ${hours} h`, async () => {
+          m.keepOn(hours);
+          return text(hours > 0 ? `The machine stays on for ${hours} h.` : "Keep-on cancelled; it stops itself when idle.");
+        }),
+    );
+    server.registerTool(
+      "machine_stop",
+      { description: "Stop (deallocate) the cloud machine now. Running commands end and this connection closes.", inputSchema: {} },
+      async () => logged("machine_stop", "stop the machine", async () => text(await m.stop())),
+    );
+  }
 
   server.registerTool(
     "run_command",

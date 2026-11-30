@@ -171,6 +171,32 @@ export function Settings() {
         s && (
           <>
             <section className="card">
+              <h2>Turning off by itself</h2>
+              <div className="grid">
+                <label className="field">
+                  <span>Stop when idle after</span>
+                  <select value={s.idleMinutes ?? 20} disabled={busy} onChange={(e) => void save({ idleMinutes: Number(e.target.value) })}>
+                    {[10, 20, 30, 60, 120, 0].map((n) => (
+                      <option key={n} value={n}>
+                        {n === 0 ? "Never" : `${n} minutes`}
+                      </option>
+                    ))}
+                  </select>
+                </label>
+                <label className="field">
+                  <span>When kept on, still stop after idle for</span>
+                  <select value={s.keepOnIdleMinutes ?? 60} disabled={busy} onChange={(e) => void save({ keepOnIdleMinutes: Number(e.target.value) })}>
+                    {[30, 60, 120, 240, 0].map((n) => (
+                      <option key={n} value={n}>
+                        {n === 0 ? "Never" : n < 60 ? `${n} minutes` : `${n / 60} hour${n === 60 ? "" : "s"}`}
+                      </option>
+                    ))}
+                  </select>
+                </label>
+              </div>
+            </section>
+
+            <section className="card">
               <h2>Meeting accounts</h2>
               <span className="sub">
                 Sign in to Google, Microsoft or Zoom once in the machine's own Chrome. The bot then joins as you, including org-only meetings. Your passwords never touch CloudPilot.

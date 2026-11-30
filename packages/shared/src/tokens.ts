@@ -67,10 +67,12 @@ export async function authenticate(
   isRevoked: (id: string) => boolean = () => false,
   /** Accept the raw owner key as a bearer. Off whenever an authenticator code is required, so the key alone is not enough. */
   allowRawOwner = true,
+  /** Current time in epoch seconds (the caller's clock; tests pass a fixed one). */
+  nowSec = Date.now() / 1000,
 ): Promise<AuthResult> {
   if (!bearer) return null;
   if (bearer.startsWith("cpt_")) {
-    const claims = await verifyToken(signingKey, bearer);
+    const claims = await verifyToken(signingKey, bearer, nowSec);
     if (!claims || isRevoked(claims.id)) return null;
     return { kind: "scoped", claims };
   }

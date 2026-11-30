@@ -228,11 +228,14 @@ export const TokenScope = z.enum([
 ]);
 export type TokenScope = z.infer<typeof TokenScope>;
 
+/** A link that lasts "until I revoke it": 10 years. Revoking still ends it within 30 s. */
+export const NEVER_EXPIRES_HOURS = 24 * 365 * 10;
+
 export const CreateTokenInput = z.object({
   label: z.string().min(1).max(80),
   scopes: z.array(TokenScope).min(1),
-  /** Lifetime in hours; max 30 days. */
-  ttlHours: z.number().min(0.25).max(24 * 30).default(24),
+  /** Lifetime in hours; up to 10 years (NEVER_EXPIRES_HOURS = "until I revoke it"). */
+  ttlHours: z.number().min(0.25).max(NEVER_EXPIRES_HOURS).default(24),
 });
 export type CreateTokenInput = z.input<typeof CreateTokenInput>;
 

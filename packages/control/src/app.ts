@@ -93,7 +93,7 @@ export function createApp(deps: AppDeps) {
     const bearer = h?.startsWith("Bearer ") ? h.slice(7).trim() : null;
     const revoked = bearer?.startsWith("cpt_") ? await revokedIds() : new Set<string>();
     // With an authenticator configured, the owner key alone is never enough: sign in at /auth/login.
-    const a = await authenticate(bearer, deps.ownerTokenSha256, deps.signingKey, (id) => revoked.has(id), !deps.totpSecret);
+    const a = await authenticate(bearer, deps.ownerTokenSha256, deps.signingKey, (id) => revoked.has(id), !deps.totpSecret, now().getTime() / 1000);
     if (a?.kind === "scoped") {
       // best-effort lastUsedAt
       const t = (await store.listTokens()).find((x) => x.id === a.claims.id);

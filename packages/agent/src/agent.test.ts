@@ -150,6 +150,21 @@ describe("ShotEngine", () => {
   });
 });
 
+describe("IdleWatch keep-on", () => {
+  it("still stops after the keep-on idle limit, also when kept on until stopped", async () => {
+    let fired = 0;
+    const w = new IdleWatch(20, async () => void fired++, async () => 0);
+    w.keepOnUntil = Number.POSITIVE_INFINITY;
+    const t0 = Date.now();
+    expect(await w.check(t0 + 30 * 60_000)).toBe(false); // past 20 min, but kept on
+    expect(await w.check(t0 + 61 * 60_000)).toBe(true); // idle an hour: stop
+    w.keepOnIdleMinutes = 0; // "Never"
+    w.touch();
+    expect(await w.check(Date.now() + 10 * 3600_000)).toBe(false);
+    expect(fired).toBe(1);
+  });
+});
+
 describe("IdleWatch", () => {
   it("deallocates only after the idle window, never while held", async () => {
     let fired = 0;

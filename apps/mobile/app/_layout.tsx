@@ -83,6 +83,7 @@ function Root() {
         <Stack.Screen name="desktop" options={{ title: "Live desktop", ...pad }} />
         <Stack.Screen name="terminal" options={{ title: "Terminal", ...pad }} />
         <Stack.Screen name="accounts" options={{ title: "Meeting accounts", ...pad }} />
+        <Stack.Screen name="settings" options={{ headerShown: false }} />
       </Stack>
     </LockGate>
   );

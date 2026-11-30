@@ -74,6 +74,7 @@ export const AgentSettings = z
       warmupMinutes: z.number(),
     }),
     idleMinutes: z.number().optional(),
+    keepOnIdleMinutes: z.number().default(60),
     ntfy: z.object({ enabled: z.boolean(), server: z.string(), topic: z.string().optional() }),
     notify: z.object({ joined: z.boolean(), waitingRoom: z.boolean(), finished: z.boolean(), aiActivity: z.boolean() }),
     privateNotifications: z.boolean().default(false),
