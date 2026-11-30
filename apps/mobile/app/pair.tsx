@@ -2,12 +2,16 @@ import { CloudPilotClient, parsePairingUri } from "@cloudpilot/shared";
 import { CameraView, useCameraPermissions } from "expo-camera";
 import * as Device from "expo-device";
 import { router } from "expo-router";
-import { useState } from "react";
+import * as SecureStore from "expo-secure-store";
+import { useEffect, useState } from "react";
 import { KeyboardAvoidingView, ScrollView, TextInput, View } from "react-native";
 import { SafeAreaView } from "react-native-safe-area-context";
 import { MaxWidth } from "../src/layout";
 import { useSession } from "../src/session";
 import { Btn, Card, ErrorText, F, Logo, T } from "../src/ui";
+
+/** Control URL + owner key, kept in the phone's encrypted store after a successful sign-in. */
+const PAIRING_KEY = "cp.pairing";
 
 export default function Pair() {
   const { c, signIn } = useSession();
@@ -18,6 +22,16 @@ export default function Pair() {
   const [code, setCode] = useState("");
   const [busy, setBusy] = useState(false);
   const [error, setError] = useState<string | null>(null);
+
+  // A phone that paired before only needs the 6-digit code to sign in again.
+  useEffect(() => {
+    void SecureStore.getItemAsync(PAIRING_KEY).then((v) => {
+      const p = v ? (JSON.parse(v) as { controlUrl: string; ownerKey: string }) : null;
+      if (!p) return;
+      setControlUrl((cur) => cur || p.controlUrl);
+      setOwnerKey((cur) => cur || p.ownerKey);
+    });
+  }, []);
 
   const input = {
     style: { height: 50, borderRadius: 14, borderWidth: 1, borderColor: c.borderStrong, backgroundColor: c.bg, color: c.text, paddingHorizontal: 14, fontFamily: F.medium, fontSize: 15 },
@@ -44,6 +58,7 @@ export default function Pair() {
         deviceName: Device.modelName ?? "Android phone",
         kind: "phone",
       });
+      await SecureStore.setItemAsync(PAIRING_KEY, JSON.stringify({ controlUrl: url, ownerKey: ownerKey.trim() }));
       await signIn({ controlUrl: url, token: r.token, expiresAt: r.info.expiresAt });
       router.replace("/");
     } catch (e) {
