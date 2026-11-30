@@ -66,6 +66,20 @@ class HttpError extends Error {
 }
 
 const PAIR_CODE_MS = 10 * 60_000;
+/** How long a size Azure had no room for is tried last. */
+const FULL_FOR_MS = 6 * 3600_000;
+
+/**
+ * `want` first, then sizes with the same vCPUs and at least its memory, cheapest first.
+ * A size we have no data for (as deployed) falls back to the 2-vCPU sizes.
+ */
+export function fallbackSizes(want: string): string[] {
+  const w = VM_SIZES[want as VmSize] ?? { vcpu: 2, ramGb: 4 };
+  const alts = (Object.keys(VM_SIZES) as VmSize[])
+    .filter((k) => k !== want && VM_SIZES[k].vcpu === w.vcpu && VM_SIZES[k].ramGb >= w.ramGb)
+    .sort((a, b) => VM_SIZES[a].ramGb - VM_SIZES[b].ramGb || VM_SIZES[a].usdPerHour - VM_SIZES[b].usdPerHour);
+  return [want, ...alts];
+}
 const monthOf =(d: Date) => d.toISOString().slice(0, 7);
 
 /** Meetings the VM should be on for, right now. */
@@ -165,20 +179,52 @@ export function createApp(deps: AppDeps) {
     const s = await vm.status();
     if (s.power === "running" || s.power === "starting") return { ...s, agentHealthy: false };
     const want = (await profiles())[purpose];
-    if (s.size !== want && (s.power === "deallocated" || s.power === "stopped")) {
+    // When Azure is out of a size in this region, try the same shape on other hardware.
+    // Sizes that were full in the last few hours go last, so the next start doesn't wait on them again.
+    const full = JSON.parse((await store.getFlag("sizes-full")) ?? "{}") as Record<string, number>;
+    const recent = (size: string) => now().getTime() - (full[size] ?? 0) < FULL_FOR_MS;
+    const candidates = fallbackSizes(want).sort((a, b) => Number(recent(a)) - Number(recent(b)));
+    let size = s.size;
+    let lastError = "";
+    for (const next of candidates.slice(0, 3)) {
+      if (size !== next) {
+        try {
+          await vm.resize(next);
+          size = next;
+        } catch (e) {
+          console.error(e);
+          lastError = `Azure couldn't switch to ${next}. Your subscription may not have quota for it; pick another size under Settings → Advanced.`;
+          if (purpose === "meetings") {
+            // A meeting shouldn't be missed over a size change: start at the size it has.
+            try {
+              await vm.start();
+              lastError = "";
+            } catch (e2) {
+              lastError = (e2 as Error).message;
+            }
+            break;
+          }
+          continue;
+        }
+      }
       try {
-        await vm.resize(want);
+        await vm.start();
+        lastError = "";
+        break;
       } catch (e) {
         console.error(e);
-        if (purpose === "dev")
-          throw new HttpError(409, `Azure couldn't switch to ${want}. Your subscription may not have quota for it; pick a smaller size under Settings → Advanced.`);
+        lastError = (e as Error).message;
+        if (!/AllocationFailed|capacity/i.test(lastError)) break; // not a "region is full" problem: don't hop sizes
+        full[next] = now().getTime();
+        await store.setFlag("sizes-full", JSON.stringify(full));
+        await vm.deallocate(true); // a failed start leaves it half-allocated; resizing needs it fully off
       }
     }
-    try {
-      await vm.start();
-    } catch (e) {
-      console.error(e);
-      throw new HttpError(502, `Azure didn't start the machine: ${(e as Error).message}`.slice(0, 400));
+    if (lastError) {
+      if (lastError.startsWith("Azure couldn't switch")) throw new HttpError(409, lastError);
+      if (/AllocationFailed|capacity/i.test(lastError))
+        throw new HttpError(503, `Azure has no free machines of this kind in your region right now (tried ${candidates.slice(0, 3).join(", ")}). Try again in a while.`);
+      throw new HttpError(502, `Azure didn't start the machine: ${lastError}`.slice(0, 400));
     }
     await store.setFlag("running-since", String(now().getTime())); // the safety-stop clock
     const after = await vm.status();

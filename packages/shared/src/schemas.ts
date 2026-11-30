@@ -21,7 +21,11 @@ export type VmPowerState = z.infer<typeof VmPowerState>;
  */
 export const VM_SIZES = {
   Standard_B2als_v2: { vcpu: 2, ramGb: 4, usdPerHour: 0.0376, label: "Everyday (2 vCPU · 4 GB)" },
+  // Same shape on Intel / older hardware: started automatically when Azure has no room for the one above.
+  Standard_B2ls_v2: { vcpu: 2, ramGb: 4, usdPerHour: 0.0416, label: "Everyday · Intel (2 vCPU · 4 GB)" },
+  Standard_B2s: { vcpu: 2, ramGb: 4, usdPerHour: 0.0416, label: "Everyday · classic (2 vCPU · 4 GB)" },
   Standard_B2as_v2: { vcpu: 2, ramGb: 8, usdPerHour: 0.0752, label: "Roomy (2 vCPU · 8 GB)" },
+  Standard_B2s_v2: { vcpu: 2, ramGb: 8, usdPerHour: 0.0832, label: "Roomy · Intel (2 vCPU · 8 GB)" },
   Standard_B4als_v2: { vcpu: 4, ramGb: 8, usdPerHour: 0.133, label: "Build burst (4 vCPU · 8 GB)" },
   Standard_B4as_v2: { vcpu: 4, ramGb: 16, usdPerHour: 0.15, label: "Heavy builds (4 vCPU · 16 GB)" },
   Standard_B8als_v2: { vcpu: 8, ramGb: 16, usdPerHour: 0.266, label: "Big compile (8 vCPU · 16 GB)" },

@@ -115,15 +115,42 @@ describe("function host", () => {
 describe("machine", () => {
   it("passes on Azure's reason when a start is refused, and shows 'starting' right after one is accepted", async () => {
     vm.start = async () => {
-      throw new Error("AllocationFailed: no capacity for this size");
+      throw new Error("QuotaExceeded: core quota reached");
     };
     const refused = await call("POST", "/vm/start", { purpose: "dev" });
     expect(refused.status).toBe(502);
-    expect((refused.body as { error: string }).error).toContain("AllocationFailed");
+    expect((refused.body as { error: string }).error).toContain("QuotaExceeded");
+    expect(vm.calls.filter((c) => c.startsWith("resize"))).toEqual([]); // not a capacity problem: no size hopping
 
     vm.start = async () => {}; // accepted, but Azure still reports "deallocated" for a moment
     const accepted = await call("POST", "/vm/start", { purpose: "dev" });
     expect((accepted.body as { power: string }).power).toBe("starting");
+  });
+
+  it("starts a same-shape size when Azure is full, and tries the full one last next time", async () => {
+    const full = new Set(["Standard_B2als_v2"]);
+    const realStart = vm.start.bind(vm);
+    vm.start = async () => {
+      vm.calls.push(`start@${vm.size}`);
+      if (full.has(vm.size)) throw new Error("AllocationFailed: We do not have sufficient capacity for the requested VM size in this region.");
+      await realStart();
+    };
+    const r = await call("POST", "/vm/start", { purpose: "dev" });
+    expect(r.status).toBe(200);
+    expect(vm.size).toBe("Standard_B2ls_v2"); // same 2 vCPU · 4 GB, Intel
+    expect(vm.calls).toContain("start@Standard_B2als_v2");
+
+    await call("POST", "/vm/stop");
+    vm.calls = [];
+    await call("POST", "/vm/start", { purpose: "dev" });
+    expect(vm.calls).not.toContain("start@Standard_B2als_v2"); // went straight to the size that works
+
+    full.add("Standard_B2ls_v2").add("Standard_B2s");
+    clock = new Date(clock.getTime() + 7 * 3600_000); // old "full" notes expire
+    await call("POST", "/vm/stop");
+    const none = await call("POST", "/vm/start", { purpose: "dev" });
+    expect(none.status).toBe(503);
+    expect((none.body as { error: string }).error).toContain("no free machines");
   });
 
   it("starts, stops and only resizes when stopped", async () => {

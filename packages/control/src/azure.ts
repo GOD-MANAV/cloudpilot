@@ -9,8 +9,8 @@ export interface VmController {
   status(): Promise<Omit<VmStatus, "agentHealthy">>;
   /** Ensure the public IP exists and is attached, then start. Does not wait for boot. */
   start(): Promise<void>;
-  /** Deallocate (stops compute billing). Does not wait. */
-  deallocate(): Promise<void>;
+  /** Deallocate (stops compute billing). Waits only when asked. */
+  deallocate(wait?: boolean): Promise<void>;
   /** Detach + delete the public IP (only valid while deallocated). Returns true if something was deleted. */
   releasePublicIp(): Promise<boolean>;
   /** Change size. VM must be deallocated. */
@@ -97,8 +97,10 @@ export class AzureVmController implements VmController {
     await Promise.race([done, new Promise((r) => setTimeout(r, 25_000))]);
   }
 
-  async deallocate() {
-    await this.compute.virtualMachines.beginDeallocate(this.cfg.resourceGroup, this.cfg.vmName);
+  async deallocate(wait = false) {
+    const { resourceGroup: rg, vmName } = this.cfg;
+    if (wait) await this.compute.virtualMachines.beginDeallocateAndWait(rg, vmName);
+    else await this.compute.virtualMachines.beginDeallocate(rg, vmName);
   }
 
   async releasePublicIp() {
