@@ -79,6 +79,8 @@ export default function Desktop() {
           </View>
         )}
         <ScrollView horizontal showsHorizontalScrollIndicator={false} contentContainerStyle={{ gap: 6 }} keyboardShouldPersistTaps="always">
+          {/* The desktop is empty (plain navy) until something opens Chrome. */}
+          <Btn small kind="secondary" label="Open browser" busy={busy} onPress={() => run(() => client!.botSignIn("https://www.google.com/"))} />
           <Btn small kind={kb ? "primary" : "secondary"} label="Keyboard" onPress={() => setKb(!kb)} />
           <Btn small kind="secondary" label={hide ? "Show text" : "Hide text"} onPress={() => setHide(!hide)} />
           <Btn small kind="secondary" label="Enter" onPress={() => key("Return")} />
