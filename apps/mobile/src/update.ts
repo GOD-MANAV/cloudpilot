@@ -34,6 +34,8 @@ export async function checkForUpdate(): Promise<UpdateInfo> {
   // The release text names the commit: "Latest Android build from `<sha>`".
   const latestSha = /`([0-9a-f]{40})`/.exec(r.body ?? "")?.[1] ?? null;
   const apk = (r.assets ?? []).find((a) => a.name === "CloudPilot.apk") ?? null;
+  // Up to date: the downloaded file did its job. Otherwise keep only the current build's file.
+  void cleanDownloads(latestSha && latestSha !== BUILD_SHA ? latestSha : null);
   return {
     // A build without its own commit (a local one) can't tell, so it always offers the download.
     available: !!apk && !!latestSha && latestSha !== BUILD_SHA,
@@ -44,17 +46,46 @@ export async function checkForUpdate(): Promise<UpdateInfo> {
   };
 }
 
-/** Download the APK (reporting 0..1 progress) and hand it to Android's installer. */
-export async function downloadAndInstall(apkUrl: string, onProgress?: (fraction: number) => void): Promise<void> {
+/** One file per build, so a cancelled install can be retried without downloading again. */
+const apkPath = (sha: string) => `${FS.cacheDirectory}CloudPilot-${sha.slice(0, 12)}.apk`;
+
+/** True when this update's APK is already fully downloaded. */
+export async function isDownloaded(info: UpdateInfo): Promise<boolean> {
+  if (!info.latestSha || !info.apkBytes) return false;
+  const f = await FS.getInfoAsync(apkPath(info.latestSha));
+  return f.exists && !f.isDirectory && f.size === info.apkBytes;
+}
+
+/** Delete downloaded APKs except the one for `keepSha` (none once the update is installed). */
+export async function cleanDownloads(keepSha?: string | null): Promise<void> {
+  if (!FS.cacheDirectory) return;
+  const names = await FS.readDirectoryAsync(FS.cacheDirectory).catch(() => [] as string[]);
+  const keep = keepSha ? apkPath(keepSha).split("/").pop() : null;
+  for (const n of names)
+    if (/^CloudPilot-.*\.apk$/.test(n) && n !== keep) await FS.deleteAsync(FS.cacheDirectory + n, { idempotent: true });
+}
+
+/**
+ * Download the APK once (reporting 0..1 progress) and hand it to Android's installer.
+ * If the installer was cancelled, calling this again reopens it with the same file.
+ */
+export async function downloadAndInstall(info: UpdateInfo, onProgress?: (fraction: number) => void): Promise<void> {
   if (Platform.OS !== "android") throw new Error("Updates install on Android only.");
-  const target = `${FS.cacheDirectory}CloudPilot-update.apk`;
-  await FS.deleteAsync(target, { idempotent: true });
-  const dl = FS.createDownloadResumable(apkUrl, target, {}, (p) => {
-    if (p.totalBytesExpectedToWrite > 0) onProgress?.(p.totalBytesWritten / p.totalBytesExpectedToWrite);
-  });
-  const done = await dl.downloadAsync();
-  if (!done || done.status !== 200) throw new Error("The download didn't finish. Check your connection and try again.");
-  const contentUri = await FS.getContentUriAsync(done.uri);
+  if (!info.apkUrl || !info.latestSha) throw new Error("No update to install.");
+  const target = apkPath(info.latestSha);
+  if (!(await isDownloaded(info))) {
+    await cleanDownloads(); // older builds and half-finished downloads
+    const dl = FS.createDownloadResumable(info.apkUrl, target, {}, (p) => {
+      if (p.totalBytesExpectedToWrite > 0) onProgress?.(p.totalBytesWritten / p.totalBytesExpectedToWrite);
+    });
+    const done = await dl.downloadAsync();
+    if (!done || done.status !== 200) {
+      await FS.deleteAsync(target, { idempotent: true });
+      throw new Error("The download didn't finish. Check your connection and try again.");
+    }
+  }
+  onProgress?.(1);
+  const contentUri = await FS.getContentUriAsync(target);
   await IntentLauncher.startActivityAsync("android.intent.action.VIEW", {
     data: contentUri,
     type: "application/vnd.android.package-archive",

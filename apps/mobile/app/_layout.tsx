@@ -71,8 +71,8 @@ function useAutoUpdateCheck() {
         {
           text: "Install",
           onPress: () => {
-            Alert.alert("Downloading the update…", "Android's installer opens when it's ready. Tap Install there.");
-            void downloadAndInstall(u.apkUrl!).catch((e: Error) => Alert.alert("Update failed", e.message));
+            Alert.alert("Getting the update…", "Android's installer opens when it's ready. Tap Install there. If you cancel, Settings → App updates reopens it without downloading again.");
+            void downloadAndInstall(u).catch((e: Error) => Alert.alert("Update failed", e.message));
           },
         },
       ]);

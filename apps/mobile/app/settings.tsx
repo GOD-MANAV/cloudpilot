@@ -10,7 +10,7 @@ import { SafeAreaView } from "react-native-safe-area-context";
 import { useAction, usePoll } from "../src/hooks";
 import { Cols, MaxWidth } from "../src/layout";
 import { useSession } from "../src/session";
-import { BUILD_SHA, checkForUpdate, downloadAndInstall, shortSha, type UpdateInfo } from "../src/update";
+import { BUILD_SHA, checkForUpdate, downloadAndInstall, isDownloaded, shortSha, type UpdateInfo } from "../src/update";
 import { Btn, Card, Chip, Empty, F, Icon, Row, Seg, T, Toggle } from "../src/ui";
 
 function Stepper({ value, options, onChange, fmt, label }: { value: number; options: number[]; onChange: (n: number) => void; fmt: (n: number) => string; label: string }) {
@@ -71,11 +71,15 @@ function AppUpdates() {
   const [state, setState] = useState<"idle" | "checking" | "downloading" | "error">("idle");
   const [progress, setProgress] = useState(0);
   const [error, setError] = useState<string | null>(null);
+  /** The APK is already on the phone: Install reopens Android's installer without downloading. */
+  const [ready, setReady] = useState(false);
   const check = async () => {
     setState("checking");
     setError(null);
     try {
-      setInfo(await checkForUpdate());
+      const u = await checkForUpdate();
+      setInfo(u);
+      setReady(u.available && (await isDownloaded(u)));
       setState("idle");
     } catch (e) {
       setError((e as Error).message);
@@ -87,7 +91,8 @@ function AppUpdates() {
     setState("downloading");
     setProgress(0);
     try {
-      await downloadAndInstall(info.apkUrl, setProgress);
+      await downloadAndInstall(info, setProgress);
+      setReady(true);
       setState("idle");
     } catch (e) {
       setError((e as Error).message);
@@ -114,10 +119,11 @@ function AppUpdates() {
               : "You have the latest version."}
           </T>
         )}
+        {ready && state !== "downloading" && <T v="sub">Cancelled by mistake? Tap Install again: it reopens Android's installer with the same file.</T>}
         {state === "downloading" && <T v="sub">Downloading… {Math.round(progress * 100)}%. Android's installer opens when it's done; tap Install there.</T>}
         {error && <T v="sub" color={c.dangerText}>{error}</T>}
         {info?.available ? (
-          <Btn label="Download and install" icon="power" busy={state === "downloading"} onPress={() => void install()} />
+          <Btn label={ready ? "Install update (already downloaded)" : "Download and install"} icon="power" busy={state === "downloading"} onPress={() => void install()} />
         ) : (
           <Btn kind="secondary" label="Check for updates" busy={state === "checking"} onPress={() => void check()} />
         )}
