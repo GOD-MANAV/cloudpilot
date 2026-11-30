@@ -89,7 +89,12 @@ export class AzureVmController implements VmController {
 
   async start() {
     await this.ensurePublicIp();
-    await this.compute.virtualMachines.beginStart(this.cfg.resourceGroup, this.cfg.vmName);
+    const poller = await this.compute.virtualMachines.beginStart(this.cfg.resourceGroup, this.cfg.vmName);
+    // Refusals (no capacity, quota, policy) usually come back within seconds; a good start
+    // takes a minute or two, so wait briefly to report those instead of failing silently.
+    const done = poller.pollUntilDone();
+    done.catch((e) => console.error("VM start failed later", e));
+    await Promise.race([done, new Promise((r) => setTimeout(r, 25_000))]);
   }
 
   async deallocate() {

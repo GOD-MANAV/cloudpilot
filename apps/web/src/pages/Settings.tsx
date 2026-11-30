@@ -302,6 +302,16 @@ export function Settings() {
                   </button>
                 )}
               </div>
+              {google.data?.connected && (
+                <span className="sub">
+                  Screenshots go to a "CloudPilot" folder in your Drive, one subfolder per meeting (date · title). Move or rename it anywhere in Drive; new uploads follow it.{" "}
+                  {google.data.folderUrl && (
+                    <a href={google.data.folderUrl} target="_blank" rel="noopener noreferrer">
+                      Open folder in Drive
+                    </a>
+                  )}
+                </span>
+              )}
             </form>
 
             <form

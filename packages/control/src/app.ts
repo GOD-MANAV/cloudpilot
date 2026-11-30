@@ -174,9 +174,17 @@ export function createApp(deps: AppDeps) {
           throw new HttpError(409, `Azure couldn't switch to ${want}. Your subscription may not have quota for it; pick a smaller size under Settings → Advanced.`);
       }
     }
-    await vm.start();
+    try {
+      await vm.start();
+    } catch (e) {
+      console.error(e);
+      throw new HttpError(502, `Azure didn't start the machine: ${(e as Error).message}`.slice(0, 400));
+    }
     await store.setFlag("running-since", String(now().getTime())); // the safety-stop clock
-    return { ...(await vm.status()), agentHealthy: false };
+    const after = await vm.status();
+    // Azure can still report "deallocated" for a few seconds after accepting the start.
+    const power = after.power === "deallocated" || after.power === "stopped" ? "starting" : after.power;
+    return { ...after, power, agentHealthy: false };
   }
 
   /**

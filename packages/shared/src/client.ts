@@ -33,7 +33,13 @@ export const AgentStatus = z.object({
 });
 export type AgentStatus = z.infer<typeof AgentStatus>;
 
-export const GoogleStatus = z.object({ connected: z.boolean(), email: z.string().nullable(), redirectUri: z.string() });
+export const GoogleStatus = z.object({
+  connected: z.boolean(),
+  email: z.string().nullable(),
+  redirectUri: z.string(),
+  /** The "CloudPilot" folder in My Drive; each meeting gets a subfolder in it. */
+  folderUrl: z.string().nullable().default(null),
+});
 
 export const RecentMeeting = z.object({
   id: z.string(),

@@ -42,7 +42,8 @@ export class Google {
 
   async status() {
     const c = await this.creds.read();
-    return { connected: !!c, email: c?.email ?? null, redirectUri: this.redirectUri };
+    const folderUrl = c?.rootFolderId ? `https://drive.google.com/drive/folders/${c.rootFolderId}` : null;
+    return { connected: !!c, email: c?.email ?? null, redirectUri: this.redirectUri, folderUrl };
   }
 
   async authUrl(state: string): Promise<string> {
@@ -88,6 +89,8 @@ export class Google {
     }
     await this.creds.write({ refreshToken: j.refresh_token, email, rootFolderId: null });
     this.access = { token: j.access_token!, exp: Date.now() + (j.expires_in ?? 3000) * 1000 };
+    // Make the "CloudPilot" folder now, so Settings can link to it before the first meeting.
+    await this.rootFolder().catch((e) => console.error("Drive folder", e));
   }
 
   async disconnect() {

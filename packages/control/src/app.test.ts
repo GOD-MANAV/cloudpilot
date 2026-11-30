@@ -113,6 +113,19 @@ describe("function host", () => {
 });
 
 describe("machine", () => {
+  it("passes on Azure's reason when a start is refused, and shows 'starting' right after one is accepted", async () => {
+    vm.start = async () => {
+      throw new Error("AllocationFailed: no capacity for this size");
+    };
+    const refused = await call("POST", "/vm/start", { purpose: "dev" });
+    expect(refused.status).toBe(502);
+    expect((refused.body as { error: string }).error).toContain("AllocationFailed");
+
+    vm.start = async () => {}; // accepted, but Azure still reports "deallocated" for a moment
+    const accepted = await call("POST", "/vm/start", { purpose: "dev" });
+    expect((accepted.body as { power: string }).power).toBe("starting");
+  });
+
   it("starts, stops and only resizes when stopped", async () => {
     expect((await call("POST", "/vm/start")).status).toBe(200);
     expect(vm.power).toBe("running");

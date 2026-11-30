@@ -493,6 +493,12 @@ export default function Settings() {
                         <Btn style={{ flex: 1 }} label="Connect" disabled={!s.google} onPress={() => run(async () => void Linking.openURL((await client!.googleConnect()).url))} />
                       )}
                     </View>
+                    {google.data?.connected && (
+                      <>
+                        <T v="sub">Screenshots go to a "CloudPilot" folder in your Drive, one subfolder per meeting (date · title). Move or rename it anywhere in Drive; new uploads follow it.</T>
+                        {google.data.folderUrl && <Btn kind="secondary" label="Open folder in Drive" onPress={() => void Linking.openURL(google.data!.folderUrl!)} />}
+                      </>
+                    )}
                     <TextInput
                       style={input}
                       placeholder={`Send notes to (default: ${google.data?.email ?? "your Google account"})`}
