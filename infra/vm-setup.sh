@@ -106,6 +106,70 @@ XS
 chown "$ADMIN:$ADMIN" "$HOME_DIR/.vnc/xstartup" && chmod 755 "$HOME_DIR/.vnc/xstartup"
 loginctl enable-linger "$ADMIN" || warn "enable-linger failed"
 
+step "Desktop taskbar"
+# A bar along the bottom: a browser button, a terminal, and the open windows, plus a
+# "CloudPilot VM" label. It sits behind full-size windows, so meeting recordings don't show it.
+command -v tint2 >/dev/null 2>&1 || apt-get install -y tint2 || warn "tint2 install failed"
+APPS="$HOME_DIR/.local/share/applications"
+sudo -u "$ADMIN" mkdir -p "$APPS" "$HOME_DIR/.config/tint2" "$HOME_DIR/.config/openbox"
+# Its own profile: the meeting bot's Chrome keeps its profile locked while it runs.
+cat >"$APPS/cloudpilot-browser.desktop" <<DESK
+[Desktop Entry]
+Type=Application
+Name=Browser
+Comment=Chrome for your own browsing (meeting sign-ins live in the meeting browser)
+Exec=google-chrome-stable --user-data-dir=$HOME_DIR/.config/cloudpilot-browser --no-first-run --no-default-browser-check --password-store=basic
+Icon=google-chrome
+DESK
+cat >"$HOME_DIR/.config/tint2/tint2rc" <<RC
+# Written by infra/vm-setup.sh (rewritten on every run).
+rounded = 0
+border_width = 0
+background_color = #0b1020 92
+border_color = #000000 0
+
+rounded = 6
+border_width = 0
+background_color = #2a3560 100
+border_color = #000000 0
+
+panel_items = LTE
+panel_size = 100% 44
+panel_padding = 8 4 8
+panel_position = bottom center horizontal
+panel_layer = bottom
+strut_policy = none
+panel_background_id = 1
+wm_menu = 1
+
+launcher_padding = 4 4 8
+launcher_icon_size = 32
+launcher_tooltip = 1
+launcher_item_app = $APPS/cloudpilot-browser.desktop
+launcher_item_app = /usr/share/applications/debian-xterm.desktop
+
+taskbar_mode = single_desktop
+task_text = 1
+task_icon = 1
+task_maximum_size = 220 34
+task_padding = 6 2 6
+task_font_color = #ffffff 100
+task_background_id = 0
+task_active_background_id = 2
+
+execp = new
+execp_command = echo "CloudPilot VM"
+execp_interval = 0
+execp_font_color = #9fb0ff 100
+execp_padding = 12 0
+RC
+grep -qx 'tint2 &' "$HOME_DIR/.config/openbox/autostart" 2>/dev/null || echo 'tint2 &' >>"$HOME_DIR/.config/openbox/autostart"
+chown -R "$ADMIN:$ADMIN" "$APPS" "$HOME_DIR/.config/tint2" "$HOME_DIR/.config/openbox"
+# Show it now too, without restarting the desktop (that would close a meeting in progress).
+if command -v tint2 >/dev/null 2>&1 && ! pgrep -u "$ADMIN" -x tint2 >/dev/null; then
+  sudo -u "$ADMIN" env DISPLAY=:1 setsid tint2 >/dev/null 2>&1 </dev/null &
+fi
+
 step "CloudPilot agent"
 if [ ! -d "$REPO_DIR/.git" ]; then
   # An interrupted first boot may never have downloaded the code. The repo and branch this

@@ -1,6 +1,7 @@
 import { execFile } from "node:child_process";
 import { promisify } from "node:util";
 import type { Locator, Page } from "playwright-core";
+import { z } from "zod";
 
 const exec = promisify(execFile);
 
@@ -19,6 +20,19 @@ export class X11 {
     await this.run(["mousemove", "--sync", String(Math.round(x)), String(Math.round(y))]);
     await sleep(80 + Math.random() * 120);
     await this.run(["click", "1"]);
+  }
+
+  /** One pointer action from the phone's trackpad. */
+  async pointer(p: Pointer) {
+    await this.run(pointerArgs(p));
+  }
+
+  /** Screen size and where the pointer is now. */
+  async where(): Promise<{ w: number; h: number; x: number; y: number }> {
+    const [g, m] = await Promise.all([this.run(["getdisplaygeometry"]), this.run(["getmouselocation", "--shell"])]);
+    const [w, h] = g.stdout.trim().split(/\s+/).map(Number);
+    const num = (k: string) => Number(new RegExp(`^${k}=(\\d+)`, "m").exec(m.stdout)?.[1] ?? 0);
+    return { w: w || 1280, h: h || 800, x: num("X"), y: num("Y") };
   }
 
   async key(combo: string) {
@@ -41,6 +55,35 @@ export class X11 {
       await this.click(off.x + box.x + box.width / 2, off.y + box.y + box.height / 2);
     } catch {
       await loc.click();
+    }
+  }
+}
+
+/** Trackpad messages: move to a desktop point, press/release/click a button, or scroll. */
+export const Pointer = z.discriminatedUnion("t", [
+  z.object({ t: z.literal("move"), x: z.number().min(0).max(10_000), y: z.number().min(0).max(10_000) }),
+  z.object({ t: z.enum(["down", "up"]), b: z.union([z.literal(1), z.literal(2), z.literal(3)]) }),
+  z.object({ t: z.literal("click"), b: z.union([z.literal(1), z.literal(2), z.literal(3)]), n: z.number().int().min(1).max(3).default(1) }),
+  z.object({ t: z.literal("scroll"), dx: z.number().int().min(-20).max(20).default(0), dy: z.number().int().min(-20).max(20).default(0) }),
+]);
+export type Pointer = z.infer<typeof Pointer>;
+
+export function pointerArgs(p: Pointer): string[] {
+  switch (p.t) {
+    case "move":
+      return ["mousemove", String(Math.round(p.x)), String(Math.round(p.y))];
+    case "down":
+      return ["mousedown", String(p.b)];
+    case "up":
+      return ["mouseup", String(p.b)];
+    case "click":
+      return ["click", "--repeat", String(p.n), "--delay", "80", String(p.b)];
+    case "scroll": {
+      // X11 wheel: 4 up, 5 down, 6 left, 7 right.
+      const a: string[] = [];
+      if (p.dy) a.push("click", "--repeat", String(Math.abs(p.dy)), p.dy < 0 ? "4" : "5");
+      if (p.dx) a.push("click", "--repeat", String(Math.abs(p.dx)), p.dx < 0 ? "6" : "7");
+      return a.length ? a : ["getmouselocation"];
     }
   }
 }

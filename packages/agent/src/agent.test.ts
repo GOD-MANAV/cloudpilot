@@ -407,7 +407,7 @@ describe("HTTP server", async () => {
     const r = await app.inject({ url: path });
     expect(r.statusCode).toBe(302);
     expect((await app.inject({ url: path })).statusCode).toBe(401); // single use
-    expect(r.headers.location).toBe("https://box.example.com:8443/");
+    expect(r.headers.location).toBe("https://box.example.com:8443/?resize=scale");
     const c = String(r.headers["set-cookie"]).split(";")[0]!;
     expect(c).not.toContain(DEVICE.slice(0, 20));
     expect((await app.inject({ url: "/auth/desktop", headers: { cookie: "cp_desktop=forged" } })).statusCode).toBe(401);
@@ -479,5 +479,20 @@ describe("meeting accounts", async () => {
     expect(judgeSignedIn("zoom", "https://zoom.us/profile")).toBe(true);
     expect(judgeSignedIn("google", "https://accounts.google.com/v3/signin/identifier")).toBe(false);
     expect(judgeSignedIn("google", "https://myaccount.google.com/")).toBe(true);
+  });
+});
+
+describe("phone trackpad", () => {
+  it("turns trackpad messages into xdotool commands and rejects junk", async () => {
+    const { Pointer, pointerArgs } = await import("./bot/x11.js");
+    const args = (m: unknown) => pointerArgs(Pointer.parse(m));
+    expect(args({ t: "move", x: 10.4, y: 20.6 })).toEqual(["mousemove", "10", "21"]);
+    expect(args({ t: "click", b: 3 })).toEqual(["click", "--repeat", "1", "--delay", "80", "3"]);
+    expect(args({ t: "down", b: 1 })).toEqual(["mousedown", "1"]);
+    expect(args({ t: "scroll", dy: -2 })).toEqual(["click", "--repeat", "2", "4"]);
+    expect(args({ t: "scroll", dx: 1, dy: 3 })).toEqual(["click", "--repeat", "3", "5", "click", "--repeat", "1", "7"]);
+    expect(Pointer.safeParse({ t: "click", b: 9 }).success).toBe(false);
+    expect(Pointer.safeParse({ t: "key", k: "rm -rf" }).success).toBe(false);
+    expect(Pointer.safeParse({ t: "move", x: -1, y: 0 }).success).toBe(false);
   });
 });

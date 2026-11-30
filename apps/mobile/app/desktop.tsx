@@ -1,8 +1,9 @@
-import { useEffect, useState } from "react";
-import { ActivityIndicator, KeyboardAvoidingView, ScrollView, TextInput, View } from "react-native";
+import { useCallback, useEffect, useRef, useState } from "react";
+import { ActivityIndicator, Alert, KeyboardAvoidingView, ScrollView, TextInput, View } from "react-native";
 import { WebView } from "react-native-webview";
 import { useAction } from "../src/hooks";
 import { useSession } from "../src/session";
+import { PAGE_JS, Trackpad, type PointerMsg } from "../src/trackpad";
 import { Btn, Empty, F, T } from "../src/ui";
 
 type Key = Parameters<NonNullable<ReturnType<typeof useSession>["client"]>["desktopKey"]>[0];
@@ -21,6 +22,74 @@ export default function Desktop() {
   const [hide, setHide] = useState(false);
   const [kb, setKb] = useState(true);
   const { busy, run } = useAction();
+  const [pad, setPad] = useState(true);
+  const [screen, setScreen] = useState<{ w: number; h: number; x: number; y: number } | null>(null);
+  const [zoom, setZoom] = useState(1);
+  const ws = useRef<WebSocket | null>(null);
+  const web = useRef<{ injectJavaScript(js: string): void } | null>(null);
+  const view = useRef({ x: 0, y: 0, z: 1, timer: null as ReturnType<typeof setTimeout> | null });
+
+  // Trackpad channel to the machine. Reconnects with the page.
+  useEffect(() => {
+    if (!client || !url) return;
+    let closed = false;
+    let sock: WebSocket | null = null;
+    client.agentLink("/desktop/input", true).then(
+      (u) => {
+        if (closed) return;
+        sock = new WebSocket(u);
+        ws.current = sock;
+        sock.onmessage = (m) => {
+          const d = JSON.parse(String(m.data));
+          if (d.t === "hello") {
+            view.current.x = d.x;
+            view.current.y = d.y;
+            setScreen({ w: d.w, h: d.h, x: d.x, y: d.y });
+          }
+        };
+      },
+      () => undefined,
+    );
+    return () => {
+      closed = true;
+      sock?.close();
+      ws.current = null;
+    };
+  }, [client, url, gen]);
+
+  const send = useCallback((m: PointerMsg) => {
+    if (ws.current?.readyState === WebSocket.OPEN) ws.current.send(JSON.stringify(m));
+  }, []);
+  // Redraw the pointer (and zoom) in the page at most ~30 times a second.
+  const paint = useCallback(() => {
+    const v = view.current;
+    if (v.timer || !screen) return;
+    v.timer = setTimeout(() => {
+      v.timer = null;
+      web.current?.injectJavaScript(`window.__cp&&window.__cp(${v.x},${v.y},${screen.w},${screen.h},${v.z});true;`);
+    }, 33);
+  }, [screen]);
+  const onCursor = useCallback(
+    (x: number, y: number) => {
+      view.current.x = x;
+      view.current.y = y;
+      paint();
+    },
+    [paint],
+  );
+  const onZoom = useCallback(
+    (f: number) => {
+      view.current.z = Math.max(1, Math.min(4, view.current.z * f));
+      setZoom(view.current.z);
+      paint();
+    },
+    [paint],
+  );
+  const zoomTo = (z: number) => {
+    view.current.z = z;
+    setZoom(z);
+    paint();
+  };
 
   useEffect(() => {
     client
@@ -50,7 +119,12 @@ export default function Desktop() {
     <KeyboardAvoidingView behavior="height" style={{ flex: 1, backgroundColor: "#000" }}>
       <View key={gen} style={{ flex: 1 }}>
         <WebView
+          ref={web as never}
           source={{ uri: url }}
+          injectedJavaScriptBeforeContentLoaded={PAGE_JS}
+          onLoadEnd={(): void => {
+            setTimeout(paint, 1500);
+          }}
           style={{ flex: 1, backgroundColor: "#000" }}
           sharedCookiesEnabled
           thirdPartyCookiesEnabled
@@ -61,6 +135,7 @@ export default function Desktop() {
           setSupportMultipleWindows={false}
           onError={(e) => setError(e.nativeEvent.description)}
         />
+        {pad && screen && <Trackpad send={send} screen={screen} onCursor={onCursor} onZoom={onZoom} />}
       </View>
       <View style={{ backgroundColor: c.surface, padding: 8, gap: 8, borderTopWidth: 1, borderTopColor: c.border }}>
         {kb && (
@@ -81,6 +156,33 @@ export default function Desktop() {
         <ScrollView horizontal showsHorizontalScrollIndicator={false} contentContainerStyle={{ gap: 6 }} keyboardShouldPersistTaps="always">
           {/* The desktop is empty (plain navy) until something opens Chrome. */}
           <Btn small kind="secondary" label="Open browser" busy={busy} onPress={() => run(() => client!.botSignIn("https://www.google.com/"))} />
+          <Btn small kind={pad ? "primary" : "secondary"} label={pad ? "Trackpad" : "Touch"} onPress={() => setPad(!pad)} />
+          {pad && (
+            <Btn
+              small
+              kind="secondary"
+              label="?"
+              a11y="Trackpad gestures"
+              onPress={() =>
+                Alert.alert(
+                  "Trackpad",
+                  [
+                    "Works like a laptop touchpad. Turn the phone sideways for a bigger screen.",
+                    "",
+                    "• Slide 1 finger: move the pointer",
+                    "• Tap: click · double-tap: double-click",
+                    "• Tap, then slide: drag (select text, move windows)",
+                    "• Hold, or tap with 2 fingers: right-click",
+                    "• Slide 2 fingers: scroll",
+                    "• Pinch: zoom in around the pointer",
+                    "",
+                    "Switch to Touch to tap things directly instead.",
+                  ].join("\n"),
+                )
+              }
+            />
+          )}
+          {zoom > 1 && <Btn small kind="secondary" label="Zoom 1×" onPress={() => zoomTo(1)} />}
           <Btn small kind={kb ? "primary" : "secondary"} label="Keyboard" onPress={() => setKb(!kb)} />
           <Btn small kind="secondary" label={hide ? "Show text" : "Hide text"} onPress={() => setHide(!hide)} />
           <Btn small kind="secondary" label="Enter" onPress={() => key("Return")} />

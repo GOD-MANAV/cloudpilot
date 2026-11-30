@@ -9,7 +9,7 @@ import Fastify, { type FastifyReply, type FastifyRequest } from "fastify";
 import { z } from "zod";
 import { AccountPlatform, type Accounts } from "./accounts.js";
 import type { ActivityLog } from "./activity.js";
-import { X11 } from "./bot/x11.js";
+import { Pointer, X11 } from "./bot/x11.js";
 import type { BotRunner } from "./bot/runner.js";
 import type { AgentConfig } from "./config.js";
 import type { ControlLink } from "./control.js";
@@ -165,7 +165,7 @@ export async function buildServer(d: ServerDeps) {
     desktopSessions.set(sid, { tokenId: t.tokenId, expires: Date.now() + 8 * 3600_000 });
     reply.header("set-cookie", `cp_desktop=${sid}; Domain=${cfg.fqdn}; Path=/; Max-Age=28800; Secure; HttpOnly; SameSite=Lax`);
     reply.header("referrer-policy", "no-referrer");
-    return reply.redirect(`https://${cfg.fqdn}:8443/`);
+    return reply.redirect(`https://${cfg.fqdn}:8443/?resize=scale`);
   });
 
   /** Keep the machine on (also saved, so restarting the agent doesn't forget it). */
@@ -448,6 +448,40 @@ export async function buildServer(d: ServerDeps) {
     idle.touch();
     await x11.key(key);
     return { ok: true };
+  });
+
+  // Phone trackpad: the phone moves the real pointer, like a laptop touchpad.
+  app.get("/desktop/input", { websocket: true }, async (socket, req) => {
+    const a = await authOf(req);
+    if (!hasScope(a, "owner")) return socket.close(4401, "unauthorized");
+    const untrack = track(a, () => socket.close(4401, "link revoked"));
+    socket.on("close", untrack);
+    socket.send(JSON.stringify({ t: "hello", ...(await x11.where().catch(() => ({ w: 1280, h: 800, x: 640, y: 400 }))) }));
+    // Run actions in order; of several moves waiting, only the newest matters.
+    const queue: Pointer[] = [];
+    let running = false;
+    const pump = async () => {
+      if (running) return;
+      running = true;
+      while (queue.length) {
+        const p = queue.shift()!;
+        if (p.t === "move" && queue[0]?.t === "move") continue;
+        await x11.pointer(p).catch((e) => console.warn("pointer", e));
+      }
+      running = false;
+    };
+    socket.on("message", (raw: Buffer) => {
+      let p;
+      try {
+        p = Pointer.safeParse(JSON.parse(raw.toString()));
+      } catch {
+        return;
+      }
+      if (!p.success || queue.length > 200) return;
+      idle.touch();
+      queue.push(p.data);
+      void pump();
+    });
   });
 
   /* ------------------------------------------------------------ AI activity: watch & control */
