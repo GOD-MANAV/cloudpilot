@@ -247,6 +247,13 @@ export class CloudPilotClient {
   importIcs(icsUrl: string) {
     return this.ctl(Meeting.array(), "/meetings/import-ics", { method: "POST", body: JSON.stringify({ icsUrl }) });
   }
+  /** Calendars checked every hour. The links themselves are secret and never sent back. */
+  listCalendars() {
+    return this.ctl(z.array(z.object({ id: z.string(), host: z.string() })), "/calendars");
+  }
+  removeCalendar(id: string) {
+    return this.ctl(null, `/calendars/${encodeURIComponent(id)}`, { method: "DELETE" });
+  }
   /** Start the VM if needed and tell it to join now. */
   joinNow(id: string) {
     return this.ctl(Meeting, `/meetings/${encodeURIComponent(id)}/join-now`, { method: "POST" });

@@ -92,6 +92,31 @@ describe("parseIcs", () => {
     expect(b!.start.toISOString()).toBe("2026-11-16T04:30:00.000Z");
     expect(b!.meetingUrl).toContain("teams.microsoft.com");
   });
+
+  const cal = (...lines: string[]) => ["BEGIN:VCALENDAR", ...lines, "END:VCALENDAR"].join("\r\n");
+  const week = { from: new Date("2026-12-07T00:00:00Z"), to: new Date("2026-12-21T00:00:00Z") };
+  const starts = (text: string) => parseIcs(text, week).map((e) => e.start.toISOString()).sort();
+
+  it("expands weekly classes, minus skipped, moved and cancelled dates", () => {
+    const t = cal(
+      "BEGIN:VEVENT", "UID:c", "SUMMARY:Class", "DTSTART;TZID=India Standard Time:20240902T100000", "DTEND;TZID=India Standard Time:20240902T110000",
+      "RRULE:FREQ=WEEKLY;BYDAY=MO,WE", "EXDATE;TZID=India Standard Time:20261209T100000", "DESCRIPTION:https://zoom.us/j/1234",
+      "BEGIN:VALARM", "DESCRIPTION:This is an event reminder", "END:VALARM", "END:VEVENT",
+      "BEGIN:VEVENT", "UID:c", "SUMMARY:Class", "RECURRENCE-ID;TZID=India Standard Time:20261214T100000",
+      "DTSTART;TZID=India Standard Time:20261215T150000", "DTEND;TZID=India Standard Time:20261215T160000", "END:VEVENT",
+      "BEGIN:VEVENT", "UID:c", "RECURRENCE-ID;TZID=India Standard Time:20261216T100000", "STATUS:CANCELLED", "DTSTART;TZID=India Standard Time:20261216T100000", "END:VEVENT",
+    );
+    expect(starts(t)).toEqual(["2026-12-07T04:30:00.000Z", "2026-12-15T09:30:00.000Z"]);
+    expect(parseIcs(t, week).find((e) => e.start.toISOString().startsWith("2026-12-07"))).toMatchObject({ meetingUrl: "https://zoom.us/j/1234", end: new Date("2026-12-07T05:30:00Z") });
+  });
+
+  it("respects INTERVAL, COUNT and UNTIL, and survives an unreadable entry", () => {
+    const ev = (uid: string, start: string, rule: string) => ["BEGIN:VEVENT", `UID:${uid}`, `DTSTART:${start}`, `RRULE:${rule}`, "END:VEVENT"];
+    expect(starts(cal(...ev("a", "20261201T090000Z", "FREQ=WEEKLY;INTERVAL=2")))).toEqual(["2026-12-15T09:00:00.000Z"]);
+    expect(starts(cal(...ev("b", "20261206T090000Z", "FREQ=DAILY;COUNT=3")))).toEqual(["2026-12-07T09:00:00.000Z", "2026-12-08T09:00:00.000Z"]);
+    expect(starts(cal(...ev("c", "20261207T090000Z", "FREQ=DAILY;UNTIL=20261208")))).toEqual(["2026-12-07T09:00:00.000Z", "2026-12-08T09:00:00.000Z"]);
+    expect(starts(cal("BEGIN:VEVENT", "UID:x", "DTSTART;TZID=Nowhere Time:20261208T090000", "END:VEVENT", "BEGIN:VEVENT", "UID:y", "DTSTART:20261209T090000Z", "END:VEVENT"))).toEqual(["2026-12-09T09:00:00.000Z"]);
+  });
 });
 
 describe("MeetingInput", () => {

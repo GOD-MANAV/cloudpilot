@@ -6,7 +6,7 @@ import { SafeAreaView } from "react-native-safe-area-context";
 import { useAction, usePoll } from "../../src/hooks";
 import { Cols, MaxWidth } from "../../src/layout";
 import { useSession } from "../../src/session";
-import { Btn, Card, Chip, Empty, ErrorText, F, Icon, Seg, T, Toggle, fmtDay, fmtTime } from "../../src/ui";
+import { Btn, Card, Chip, Empty, ErrorText, F, Icon, Row, Seg, T, Toggle, fmtDay, fmtTime } from "../../src/ui";
 
 function MeetingCard({ m, onToggle, onJoin, onDelete, busy }: { m: Meeting; onToggle: () => void; onJoin: () => void; onDelete: () => void; busy: boolean }) {
   const { c } = useSession();
@@ -63,6 +63,7 @@ export default function Meetings() {
   const { busy, run } = useAction();
   const [tab, setTab] = useState<"upcoming" | "past">("upcoming");
   const [ics, setIcs] = useState("");
+  const cals = usePoll(() => client!.listCalendars(), 0);
 
   const now = Date.now();
   const items = (list.data ?? []).filter((m) => (tab === "upcoming" ? Date.parse(m.endAt) > now : Date.parse(m.endAt) <= now));
@@ -113,7 +114,7 @@ export default function Meetings() {
 
           <Card>
             <T v="h3">Import your calendar</T>
-            <T v="sub">Paste your calendar's private link once. CloudPilot checks it every hour by itself; imported meetings are scheduled only.</T>
+            <T v="sub">Paste a calendar's private link once; you can add Google and Outlook/Teams together. CloudPilot checks them every hour and brings in the next 14 days, including daily and weekly repeats.</T>
             <T v="sub">
               • Google Calendar (on a computer): calendar.google.com → ⚙ Settings → click your calendar on the left → “Integrate calendar” → copy “Secret address in iCal
               format”.
@@ -128,7 +129,21 @@ export default function Meetings() {
               keyboardType="url"
               style={{ height: 48, borderRadius: 14, borderWidth: 1, borderColor: c.borderStrong, color: c.text, paddingHorizontal: 12, fontFamily: F.body }}
             />
-            <Btn kind="secondary" label="Import" busy={busy} disabled={!ics.startsWith("https://")} onPress={() => run(async () => (await client!.importIcs(ics.trim()), setIcs(""), list.reload()))} />
+            <Btn kind="secondary" label="Import" busy={busy} disabled={!ics.startsWith("https://")} onPress={() => run(async () => {
+                const found = await client!.importIcs(ics.trim());
+                setIcs("");
+                list.reload();
+                cals.reload();
+                Alert.alert("Calendar added", found.length ? `${found.length} meeting${found.length === 1 ? "" : "s"} in the next 14 days. Turn on auto-join for the ones you want.` : "No events with a Meet, Zoom or Teams link in the next 14 days.");
+              })} />
+            {cals.data?.map((k) => (
+              <Row
+                key={k.id}
+                title={/google/.test(k.host) ? "Google Calendar" : /outlook|office/.test(k.host) ? "Outlook / Teams" : k.host}
+                sub="Checked every hour"
+                right={<Btn small kind="danger" label="Remove" busy={busy} onPress={() => run(async () => (await client!.removeCalendar(k.id), cals.reload()))} />}
+              />
+            ))}
           </Card>
         </MaxWidth>
       </ScrollView>

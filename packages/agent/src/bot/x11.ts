@@ -35,6 +35,12 @@ export class X11 {
     return { w: w || 1280, h: h || 800, x: num("X"), y: num("Y") };
   }
 
+  /** Is a browser or terminal window showing? (The taskbar alone doesn't count.) */
+  async hasWindow(): Promise<boolean> {
+    const r = await this.run(["search", "--onlyvisible", "--class", "chrome|xterm"]).catch((e) => e as { stdout?: string });
+    return !!r.stdout?.trim();
+  }
+
   async key(combo: string) {
     await this.run(["key", "--clearmodifiers", combo]);
   }

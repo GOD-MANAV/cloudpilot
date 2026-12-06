@@ -167,7 +167,7 @@ function ActivityFeed() {
 }
 
 export default function Ai() {
-  const { client, c } = useSession();
+  const { client, c, session } = useSession();
   const tokens = usePoll(() => client!.listTokens(), 30_000);
   const vm = usePoll(() => client!.vmStatus(), 60_000);
   const { busy, run } = useAction();
@@ -185,9 +185,12 @@ export default function Ai() {
           ? Math.min(NEVER_EXPIRES_HOURS, Number(customN) * (customUnit === "days" ? 24 : 1))
           : null;
   const [created, setCreated] = useState<string | null>(null);
+  const [createdCanStart, setCreatedCanStart] = useState(false);
 
   const fqdn = vm.data?.fqdn ?? "<your-machine>.cloudapp.azure.com";
   const cmd = created ? `claude mcp add --transport http cloudpilot https://${fqdn}/mcp --header "Authorization: Bearer ${created}"` : "";
+  // A stopped machine can't answer MCP, so starting goes through the always-on control service.
+  const startCmd = created ? `curl -sS -X POST ${session?.controlUrl}/vm/start -H "Authorization: Bearer ${created}" -H "Content-Type: application/json" -d "{}"` : "";
   const active = (tokens.data ?? []).filter((t: AccessTokenInfo) => !t.revoked && Date.parse(t.expiresAt) > Date.now());
   const devices = active.filter((t) => t.id.startsWith("dev_"));
   const links = active.filter((t) => !t.id.startsWith("dev_"));
@@ -265,7 +268,7 @@ export default function Ai() {
                   label="Create link"
                   busy={busy}
                   disabled={!scopes.length || !label.trim() || ttlHours === null}
-                  onPress={() => run(async () => (setCreated((await client!.createToken({ label: label.trim(), scopes, ttlHours: ttlHours! })).token), tokens.reload()))}
+                  onPress={() => run(async () => (setCreated((await client!.createToken({ label: label.trim(), scopes, ttlHours: ttlHours! })).token), setCreatedCanStart(scopes.includes("machine")), tokens.reload()))}
                 />
                 {created && (
                   <View style={{ gap: 8, backgroundColor: c.bg, borderRadius: 14, padding: 12 }}>
@@ -275,6 +278,12 @@ export default function Ai() {
                       <Btn style={{ flex: 1 }} small kind="secondary" icon="copy" label="Copy command" onPress={() => void Clipboard.setStringAsync(cmd)} />
                       <Btn style={{ flex: 1 }} small kind="secondary" icon="link" label="Share URL" onPress={() => void Share.share({ message: `https://${fqdn}/mcp/${created}` })} />
                     </View>
+                    {createdCanStart && (
+                      <>
+                        <T v="sub">The AI can stop the machine by itself. To let it start one that's off, also paste this command into its chat:</T>
+                        <Btn small kind="secondary" icon="power" label="Copy start command" onPress={() => void Clipboard.setStringAsync(startCmd)} />
+                      </>
+                    )}
                   </View>
                 )}
               </Card>

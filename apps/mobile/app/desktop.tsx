@@ -1,5 +1,5 @@
 import { useCallback, useEffect, useRef, useState } from "react";
-import { ActivityIndicator, Alert, KeyboardAvoidingView, ScrollView, TextInput, View } from "react-native";
+import { ActivityIndicator, Alert, AppState, KeyboardAvoidingView, ScrollView, TextInput, View } from "react-native";
 import { WebView } from "react-native-webview";
 import { useAction } from "../src/hooks";
 import { useSession } from "../src/session";
@@ -29,11 +29,23 @@ export default function Desktop() {
   const web = useRef<{ injectJavaScript(js: string): void } | null>(null);
   const view = useRef({ x: 0, y: 0, z: 1, timer: null as ReturnType<typeof setTimeout> | null });
 
-  // Trackpad channel to the machine. Reconnects with the page.
+  // A desktop link works once, so reconnecting always fetches a new one.
+  const reconnect = useCallback(() => {
+    setError(null);
+    setUrl(null);
+    setScreen(null);
+    setGen((g) => g + 1);
+  }, []);
+
+  // Trackpad channel to the machine. If it drops (phone locked, network change), the
+  // picture has dropped too: reconnect both, once the app is back on screen.
   useEffect(() => {
     if (!client || !url) return;
     let closed = false;
     let sock: WebSocket | null = null;
+    let ready = false;
+    let retry: ReturnType<typeof setTimeout> | undefined;
+    let wake: { remove(): void } | undefined;
     client.agentLink("/desktop/input", true).then(
       (u) => {
         if (closed) return;
@@ -42,20 +54,28 @@ export default function Desktop() {
         sock.onmessage = (m) => {
           const d = JSON.parse(String(m.data));
           if (d.t === "hello") {
+            ready = true;
             view.current.x = d.x;
             view.current.y = d.y;
             setScreen({ w: d.w, h: d.h, x: d.x, y: d.y });
           }
+        };
+        sock.onclose = () => {
+          if (closed || !ready) return;
+          if (AppState.currentState === "active") retry = setTimeout(reconnect, 2000);
+          else wake = AppState.addEventListener("change", (s) => s === "active" && reconnect());
         };
       },
       () => undefined,
     );
     return () => {
       closed = true;
+      clearTimeout(retry);
+      wake?.remove();
       sock?.close();
       ws.current = null;
     };
-  }, [client, url, gen]);
+  }, [client, url, gen, reconnect]);
 
   const send = useCallback((m: PointerMsg) => {
     if (ws.current?.readyState === WebSocket.OPEN) ws.current.send(JSON.stringify(m));
@@ -102,7 +122,7 @@ export default function Desktop() {
     return (
       <View style={{ flex: 1, backgroundColor: c.bg, padding: 20, gap: 12 }}>
         <Empty text={`Can't open the desktop: ${error}`} />
-        <Btn label="Try again" onPress={() => (setError(null), setGen((g) => g + 1))} />
+        <Btn label="Try again" onPress={reconnect} />
       </View>
     );
   if (!url)
@@ -121,7 +141,9 @@ export default function Desktop() {
         <WebView
           ref={web as never}
           source={{ uri: url }}
+          // Android can miss the early run, so it runs again after loading (safe to repeat).
           injectedJavaScriptBeforeContentLoaded={PAGE_JS}
+          injectedJavaScript={PAGE_JS}
           onLoadEnd={(): void => {
             setTimeout(paint, 1500);
           }}
@@ -154,7 +176,6 @@ export default function Desktop() {
           </View>
         )}
         <ScrollView horizontal showsHorizontalScrollIndicator={false} contentContainerStyle={{ gap: 6 }} keyboardShouldPersistTaps="always">
-          {/* The desktop is empty (plain navy) until something opens Chrome. */}
           <Btn small kind="secondary" label="Open browser" busy={busy} onPress={() => run(() => client!.botSignIn("https://www.google.com/"))} />
           <Btn small kind={pad ? "primary" : "secondary"} label={pad ? "Trackpad" : "Touch"} onPress={() => setPad(!pad)} />
           {pad && (
@@ -190,7 +211,7 @@ export default function Desktop() {
           <Btn small kind="secondary" label="⌫" a11y="Backspace" onPress={() => key("BackSpace")} />
           <Btn small kind="secondary" label="Esc" onPress={() => key("Escape")} />
           <Btn small kind="secondary" label="Reload page" onPress={() => key("F5")} />
-          <Btn small kind="ghost" label="Reconnect" onPress={() => setGen((g) => g + 1)} />
+          <Btn small kind="ghost" label="Reconnect" onPress={reconnect} />
         </ScrollView>
       </View>
     </KeyboardAvoidingView>

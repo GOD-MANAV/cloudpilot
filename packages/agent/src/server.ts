@@ -165,6 +165,7 @@ export async function buildServer(d: ServerDeps) {
     desktopSessions.set(sid, { tokenId: t.tokenId, expires: Date.now() + 8 * 3600_000 });
     reply.header("set-cookie", `cp_desktop=${sid}; Domain=${cfg.fqdn}; Path=/; Max-Age=28800; Secure; HttpOnly; SameSite=Lax`);
     reply.header("referrer-policy", "no-referrer");
+    void bot.fillEmptyDesktop().catch((e) => console.warn("opening a browser on the desktop", e));
     return reply.redirect(`https://${cfg.fqdn}:8443/?resize=scale`);
   });
 

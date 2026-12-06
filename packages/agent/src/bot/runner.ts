@@ -37,6 +37,7 @@ export interface BotEvents {
  */
 export class BotRunner extends EventEmitter<BotEvents> {
   private ctx: BrowserContext | null = null;
+  private launching: Promise<BrowserContext> | null = null;
   private page: Page | null = null;
   private adapter: MeetingAdapter | null = null;
   private meeting: Meeting | null = null;
@@ -81,8 +82,14 @@ export class BotRunner extends EventEmitter<BotEvents> {
   /** Launch (or reuse) Chrome with the persistent profile on the VM display. */
   async browser(): Promise<BrowserContext> {
     if (this.ctx) return this.ctx;
+    // Two launches at once would fight over the profile, so callers share one.
+    this.launching ??= this.launch().finally(() => (this.launching = null));
+    return this.launching;
+  }
+
+  private async launch(): Promise<BrowserContext> {
     await ensureAudioSink().catch((e) => console.warn("audio sink", e));
-    this.ctx = await chromium.launchPersistentContext(this.cfg.chromeProfile, {
+    const ctx = await chromium.launchPersistentContext(this.cfg.chromeProfile, {
       executablePath: this.cfg.chromePath,
       headless: false,
       viewport: null,
@@ -102,12 +109,12 @@ export class BotRunner extends EventEmitter<BotEvents> {
       ],
       permissions: ["camera", "microphone", "notifications"],
     });
-    await this.ctx.addInitScript({ path: INJECT });
-    this.ctx.on("close", () => {
+    await ctx.addInitScript({ path: INJECT });
+    ctx.on("close", () => {
       this.ctx = null;
       this.page = null;
     });
-    return this.ctx;
+    return (this.ctx = ctx);
   }
 
   /** Open a page in the bot's Chrome so you can sign in through the live desktop. */
@@ -116,6 +123,13 @@ export class BotRunner extends EventEmitter<BotEvents> {
     const page = ctx.pages().find((p) => p !== this.page) ?? (await ctx.newPage());
     await page.goto(url);
     await page.bringToFront();
+  }
+
+  /** An empty desktop looks broken on a phone, so put a browser on it. Leaves open windows and meetings alone. */
+  async fillEmptyDesktop() {
+    if (this.busy || this.ctx || this.launching || (await this.x11.hasWindow())) return;
+    const page = (await this.browser()).pages()[0];
+    if (!this.busy && page?.url() === "about:blank") await page.goto("https://www.google.com/");
   }
 
   /** Load a URL in a throw-away tab and report where it ended up (used to check sign-in state). */

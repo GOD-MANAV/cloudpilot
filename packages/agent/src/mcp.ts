@@ -107,7 +107,7 @@ export function buildMcpServer(deps: McpDeps): McpServer {
         (deps.machine
           ? ` This link may control power: use machine_keep_on before long jobs and machine_stop when done. ` +
             `To start a stopped machine, call the control plane with this same link: ` +
-            `POST ${deps.machine.controlUrl}/vm/start with header "Authorization: Bearer <this link's token>", then wait about a minute.`
+            `POST ${deps.machine.controlUrl}/vm/start with header "Authorization: Bearer <this link's token>" and JSON body {}, then wait about a minute.`
           : ""),
     },
   );

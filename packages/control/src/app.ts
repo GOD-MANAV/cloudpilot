@@ -354,6 +354,18 @@ export function createApp(deps: AppDeps) {
       return { status: 204 };
     }
 
+    // ---------------- connected calendars
+    if (seg[0] === "calendars") {
+      need(a, "owner");
+      const list = await Promise.all((await calendars()).map(async (url) => ({ id: await shortHash(url), host: new URL(url).hostname, url })));
+      if (method === "GET" && seg.length === 1) return ok(list.map(({ id, host }) => ({ id, host })));
+      if (method === "DELETE" && seg.length === 2) {
+        const keep = list.filter((x) => x.id !== seg[1]).map((x) => x.url);
+        await store.setFlag("ics-url", keep.length ? keep.join("\n") : null);
+        return { status: 204 };
+      }
+    }
+
     // ---------------- meetings
     if (seg[0] === "meetings") {
       need(a, "meetings");
@@ -535,12 +547,11 @@ export function createApp(deps: AppDeps) {
     if (!res.ok) throw new HttpError(400, `Couldn't fetch calendar (${res.status})`);
     const body = await res.text();
     if (body.length > 5_000_000) throw new HttpError(400, "Calendar file is too large");
-    const events = parseIcs(body);
-    const t = now().getTime();
-    const horizon = t + 14 * 24 * 3600_000;
+    if (!body.includes("BEGIN:VCALENDAR")) throw new HttpError(400, "That link isn't a calendar. Copy the iCal/ICS address, not the calendar's web page.");
+    const events = parseIcs(body, { from: now(), to: new Date(now().getTime() + 14 * 24 * 3600_000) });
     const out: Meeting[] = [];
     for (const e of events) {
-      if (!e.meetingUrl || e.end.getTime() < t || e.start.getTime() > horizon) continue;
+      if (!e.meetingUrl) continue;
       const id = "ics_" + (await shortHash(`${e.uid}|${e.start.toISOString()}`));
       const prev = await store.getMeeting(id);
       const m = Meeting.parse({
@@ -559,9 +570,13 @@ export function createApp(deps: AppDeps) {
       await store.putMeeting(m);
       out.push(m);
     }
-    await store.setFlag("ics-url", icsUrl);
+    const urls = await calendars();
+    if (!urls.includes(icsUrl)) await store.setFlag("ics-url", [...urls, icsUrl].join("\n"));
     return out;
   }
+
+  /** Saved calendar links, one per line. They are secrets: the API never returns them. */
+  const calendars = async () => ((await store.getFlag("ics-url")) ?? "").split("\n").filter(Boolean);
 
   /**
    * Runs every 5 minutes: meter usage, release idle public IP, enforce budget,
@@ -634,8 +649,7 @@ export function createApp(deps: AppDeps) {
     }
 
     // 5. refresh ICS once an hour
-    const icsUrl = await store.getFlag("ics-url");
-    if (icsUrl && d.getUTCMinutes() < 5) {
+    for (const icsUrl of d.getUTCMinutes() < 5 ? await calendars() : []) {
       try {
         await importIcs(icsUrl);
         log.push("ics refreshed");

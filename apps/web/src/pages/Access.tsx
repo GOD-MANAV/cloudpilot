@@ -25,7 +25,7 @@ function left(iso: string) {
 }
 
 export function Access() {
-  const { client, toast } = useApi();
+  const { client, toast, session } = useApi();
   const tokens = usePoll(() => client!.listTokens(), 30_000);
   const vm = usePoll(() => client!.vmStatus(), 60_000);
   const { busy, run } = useAction();
@@ -33,6 +33,7 @@ export function Access() {
   const [scopes, setScopes] = useState<TokenScope[]>(["mcp"]);
   const [ttl, setTtl] = useState(24);
   const [created, setCreated] = useState<string | null>(null);
+  const [createdCanStart, setCreatedCanStart] = useState(false);
   const [pair, setPair] = useState<{ uri: string; expiresAt: string; qr: string } | null>(null);
 
   const fqdn = vm.data?.fqdn ?? "<your-machine>.cloudapp.azure.com";
@@ -42,6 +43,8 @@ export function Access() {
   const links = active.filter((t) => !t.id.startsWith("dev_") && t.id !== "agent");
 
   const cmd = created ? `claude mcp add --transport http cloudpilot https://${fqdn}/mcp --header "Authorization: Bearer ${created}"` : "";
+  // A stopped machine can't answer MCP, so starting goes through the always-on control service.
+  const startCmd = created ? `curl -sS -X POST ${session?.controlUrl}/vm/start -H "Authorization: Bearer ${created}" -H "Content-Type: application/json" -d "{}"` : "";
 
   return (
     <>
@@ -59,6 +62,7 @@ export function Access() {
           void run(async () => {
             const r = await client!.createToken({ label, scopes, ttlHours: ttl });
             setCreated(r.token);
+            setCreatedCanStart(scopes.includes("machine"));
             tokens.reload();
           });
         }}
@@ -136,6 +140,16 @@ export function Access() {
                 <Icon name="copy" size={16} />
               </button>
             </div>
+            {createdCanStart && (
+              <>
+                <span className="sub">The AI can stop the machine by itself. To let it start one that's off, also paste this command into its chat:</span>
+                <div>
+                  <button type="button" className="btn btn-secondary btn-sm" onClick={() => copy(startCmd)}>
+                    <Icon name="power" size={16} /> Copy start command
+                  </button>
+                </div>
+              </>
+            )}
           </div>
         )}
       </form>

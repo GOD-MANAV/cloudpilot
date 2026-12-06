@@ -324,10 +324,11 @@ describe("HTTP server", async () => {
   const idle = new IdleWatch(20, async () => undefined, async () => 0);
   const { ActivityLog } = await import("./activity.js");
   const activity = new ActivityLog();
+  const fillEmptyDesktop = vi.fn(async () => undefined);
   const app = await buildServer({
     cfg,
     control: new ControlLink(cfg),
-    bot: { state: { phase: "idle" }, on() {}, off() {} } as never,
+    bot: { state: { phase: "idle" }, on() {}, off() {}, fillEmptyDesktop } as never,
     idle,
     google: { status: async () => ({ connected: false, email: null, redirectUri: "" }) } as never,
     delivery: {} as never,
@@ -407,6 +408,7 @@ describe("HTTP server", async () => {
     const r = await app.inject({ url: path });
     expect(r.statusCode).toBe(302);
     expect((await app.inject({ url: path })).statusCode).toBe(401); // single use
+    expect(fillEmptyDesktop).toHaveBeenCalledTimes(1);
     expect(r.headers.location).toBe("https://box.example.com:8443/?resize=scale");
     const c = String(r.headers["set-cookie"]).split(";")[0]!;
     expect(c).not.toContain(DEVICE.slice(0, 20));
@@ -479,6 +481,30 @@ describe("meeting accounts", async () => {
     expect(judgeSignedIn("zoom", "https://zoom.us/profile")).toBe(true);
     expect(judgeSignedIn("google", "https://accounts.google.com/v3/signin/identifier")).toBe(false);
     expect(judgeSignedIn("google", "https://myaccount.google.com/")).toBe(true);
+  });
+});
+
+describe("opening the live desktop", () => {
+  const setup = async (over: Record<string, unknown>) => {
+    const { BotRunner } = await import("./bot/runner.js");
+    const goto = vi.fn(async () => undefined);
+    const bot = new BotRunner({ display: ":9" } as never, {} as never, (async () => ({})) as never);
+    const launch = vi.fn(async () => ({ pages: () => [{ url: () => "about:blank", goto }] }));
+    Object.assign(bot, { x11: { hasWindow: async () => false }, launch, ...over });
+    return { bot, goto, launch };
+  };
+  it("opens one browser on an empty desktop, even when asked twice at once", async () => {
+    const { bot, goto, launch } = await setup({});
+    await Promise.all([bot.fillEmptyDesktop(), bot.browser(), bot.browser()]);
+    expect(launch).toHaveBeenCalledTimes(1);
+    expect(goto).toHaveBeenCalledWith("https://www.google.com/");
+  });
+  it("leaves open windows and meetings alone", async () => {
+    for (const over of [{ x11: { hasWindow: async () => true } }, { state: { phase: "in-meeting" } }]) {
+      const { bot, launch } = await setup(over);
+      await bot.fillEmptyDesktop();
+      expect(launch).not.toHaveBeenCalled();
+    }
   });
 });
 

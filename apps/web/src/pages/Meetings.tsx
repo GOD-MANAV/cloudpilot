@@ -112,8 +112,9 @@ function AddMeeting({ onDone }: { onDone: () => void }) {
 }
 
 export function Meetings({ go }: { go: (r: string) => void }) {
-  const { client } = useApi();
+  const { client, toast } = useApi();
   const list = usePoll(() => client!.listMeetings(), 30_000);
+  const cals = usePoll(() => client!.listCalendars(), 0);
   const { busy, run } = useAction();
   const [adding, setAdding] = useState(false);
   const [ics, setIcs] = useState("");
@@ -205,19 +206,39 @@ export function Meetings({ go }: { go: (r: string) => void }) {
         className="card"
         onSubmit={(e) => {
           e.preventDefault();
-          void run(async () => (await client!.importIcs(ics.trim()), list.reload()), "Calendar imported — turn on auto-join for the ones you want");
+          void run(async () => {
+            const found = await client!.importIcs(ics.trim());
+            setIcs("");
+            list.reload();
+            cals.reload();
+            toast(found.length ? `Calendar added: ${found.length} meeting${found.length === 1 ? "" : "s"} in the next 14 days. Turn on auto-join for the ones you want.` : "Calendar added. No events with a Meet, Zoom or Teams link in the next 14 days.");
+          });
         }}
       >
         <h2>Import from your calendar</h2>
         <span className="sub">
-          Paste the secret iCal address of a Google or Outlook calendar. CloudPilot checks it every hour; imported meetings start with auto-join off.
+          Paste a calendar's private link once; you can add several, Google and Outlook/Teams together. CloudPilot checks them every hour and brings in the next 14 days, including daily and weekly repeats. Imported meetings start with auto-join off.
         </span>
+        <span className="sub">• Google Calendar (on a computer): calendar.google.com → ⚙ Settings → click your calendar on the left → “Integrate calendar” → copy “Secret address in iCal format”.</span>
+        <span className="sub">• Outlook / Teams: Settings → Calendar → Shared calendars → Publish a calendar → copy the ICS link.</span>
         <div style={{ display: "flex", gap: 10, flexWrap: "wrap" }}>
           <input required type="url" style={{ flex: "1 1 320px" }} value={ics} onChange={(e) => setIcs(e.target.value)} placeholder="https://calendar.google.com/calendar/ical/…/basic.ics" />
           <button className="btn btn-secondary" disabled={busy}>
             Import
           </button>
         </div>
+        {cals.error && <div className="error">{cals.error}</div>}
+        {cals.data?.map((k) => (
+          <div key={k.id} style={{ display: "flex", gap: 12, alignItems: "center", borderTop: "1px solid var(--surface2)", paddingTop: 10 }}>
+            <div style={{ flex: 1, minWidth: 0 }}>
+              <div style={{ fontWeight: 600 }}>{/google/.test(k.host) ? "Google Calendar" : /outlook|office/.test(k.host) ? "Outlook / Teams" : k.host}</div>
+              <span className="sub">Checked every hour</span>
+            </div>
+            <button type="button" className="btn btn-danger btn-sm" disabled={busy} onClick={() => run(async () => (await client!.removeCalendar(k.id), cals.reload()), "Removed")}>
+              Remove
+            </button>
+          </div>
+        ))}
       </form>
     </>
   );

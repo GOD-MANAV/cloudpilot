@@ -176,6 +176,16 @@ export function Trackpad({
  */
 export const PAGE_JS = `
 try { localStorage.setItem('resize', 'scale'); } catch (e) {}
+/* KasmVNC's own menu covers most of a phone screen; the app has its own buttons. */
+window.__cpHide = function () {
+  if (document.getElementById('cp-css')) return;
+  var s = document.createElement('style');
+  s.id = 'cp-css';
+  s.textContent = '#noVNC_control_bar_anchor{display:none!important}';
+  document.head.appendChild(s);
+};
+if (document.readyState === 'loading') document.addEventListener('DOMContentLoaded', window.__cpHide);
+else window.__cpHide();
 window.__cp = function (x, y, w, h, z) {
   var cs = Array.prototype.slice.call(document.querySelectorAll('canvas')).filter(function (c) { return c.offsetWidth > 0; });
   if (!cs.length) return;

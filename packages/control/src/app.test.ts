@@ -403,6 +403,14 @@ describe("meetings + tick", () => {
     const list = r.body as { platform: string; autoJoin: boolean }[];
     expect(list).toHaveLength(1);
     expect(list[0]).toMatchObject({ platform: "zoom", autoJoin: false });
+    // A second calendar is added, not swapped in; the secret links are never returned.
+    await call("POST", "/meetings/import-ics", { icsUrl: "https://calendar.google.com/secret/basic.ics" });
+    await call("POST", "/meetings/import-ics", { icsUrl: "https://calendar.google.com/secret/basic.ics" });
+    const cals = (await call("GET", "/calendars")).body as { id: string; host: string }[];
+    expect(cals.map((x) => x.host)).toEqual(["calendar.example.com", "calendar.google.com"]);
+    expect(JSON.stringify(cals)).not.toContain("secret");
+    expect((await call("DELETE", `/calendars/${cals[0]!.id}`)).status).toBe(204);
+    expect(await store.getFlag("ics-url")).toBe("https://calendar.google.com/secret/basic.ics");
   });
 });
 
