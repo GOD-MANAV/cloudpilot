@@ -1,3 +1,4 @@
+import type { z } from "zod";
 import {
   FIXED_MONTHLY_USD,
   PUBLIC_IP_USD_PER_HOUR,
@@ -91,4 +92,13 @@ export function newId(prefix = ""): string {
   const rnd = globalThis.crypto.getRandomValues(new Uint8Array(9));
   const s = Array.from(rnd, (b) => b.toString(36).padStart(2, "0")).join("").slice(0, 12);
   return prefix ? `${prefix}_${s}` : s;
+}
+
+/**
+ * Read a partial update. Zod fills in defaults even for a .partial() object, and saving those
+ * would reset every field the caller didn't send, so keep only the keys that were sent.
+ */
+export function parsePatch<S extends z.ZodObject>(schema: S, body: unknown): Partial<z.infer<S>> {
+  const all = schema.partial().parse(body) as Record<string, unknown>;
+  return Object.fromEntries(Object.entries(all).filter(([k]) => k in (body as object))) as Partial<z.infer<S>>;
 }

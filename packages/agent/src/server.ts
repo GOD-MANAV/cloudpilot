@@ -1,16 +1,18 @@
 import { randomBytes } from "node:crypto";
 import { createReadStream } from "node:fs";
-import { readFile, readdir, stat, statfs, writeFile } from "node:fs/promises";
-import { extname, join, posix } from "node:path";
+import { readFile, readdir, rm, stat, statfs, writeFile } from "node:fs/promises";
+import { basename, extname, join, posix } from "node:path";
+import { Readable } from "node:stream";
 import websocket from "@fastify/websocket";
 import { StreamableHTTPServerTransport } from "@modelcontextprotocol/sdk/server/streamableHttp.js";
-import { BotCommand, hasScope, type AuthResult, type TokenScope } from "@cloudpilot/shared";
+import { BotCommand, hasScope, parsePatch, type AuthResult, type Meeting, type TokenScope } from "@cloudpilot/shared";
 import Fastify, { type FastifyReply, type FastifyRequest } from "fastify";
 import { z } from "zod";
 import { AccountPlatform, type Accounts } from "./accounts.js";
 import type { ActivityLog } from "./activity.js";
-import { Pointer, X11 } from "./bot/x11.js";
+import { X11 } from "./bot/x11.js";
 import type { BotRunner } from "./bot/runner.js";
+import { Downloads } from "./downloads.js";
 import type { AgentConfig } from "./config.js";
 import type { ControlLink } from "./control.js";
 import type { Delivery, DeliveryReport } from "./delivery/pipeline.js";
@@ -37,6 +39,12 @@ export interface ServerDeps {
   fetch?: typeof fetch;
   resolve?: (host: string) => Promise<string[]>;
 }
+
+/**
+ * Terminal output counts as use for this long after the last key: enough for a slow download or
+ * build you're waiting for, while a forgotten "top" or log can't keep the machine on for good.
+ */
+const OUTPUT_COUNTS_MS = 2 * 3600_000;
 
 const MIME: Record<string, string> = {
   ".jpg": "image/jpeg",
@@ -66,7 +74,8 @@ function bearerOf(req: FastifyRequest): string | null {
 export async function buildServer(d: ServerDeps) {
   const { cfg, control, bot, idle } = d;
   // Small default body limit; only the authenticated upload routes raise it.
-  const app = Fastify({ logger: { level: "warn" }, bodyLimit: 2 * 1024 * 1024, trustProxy: true });
+  // maxParamLength: in /mcp/<token>, a link with several permissions is longer than the default 100 characters.
+  const app = Fastify({ logger: { level: "warn" }, bodyLimit: 2 * 1024 * 1024, trustProxy: true, routerOptions: { maxParamLength: 500 } });
   await app.register(websocket);
   app.addContentTypeParser(["application/octet-stream", "image/jpeg", "image/png"], { parseAs: "buffer" }, (_r, body, done) =>
     done(null, body),
@@ -87,7 +96,13 @@ export async function buildServer(d: ServerDeps) {
     const a = await authOf(req);
     if (!a) return reply.code(401).send({ error: "Missing or invalid token" });
     if (!hasScope(a, scope)) return reply.code(403).send({ error: `Token lacks scope "${scope}"` });
+    // Only actions count as use: open pages keep polling, and a forgotten tab must not keep the machine on.
+    if (req.method !== "GET" && req.method !== "HEAD") idle.touch();
+  };
+  /** A download counts as use for as long as the other side keeps taking data. */
+  const countDownload = (reply: FastifyReply) => {
     idle.touch();
+    reply.raw.on("drain", () => idle.touch());
   };
 
   app.setErrorHandler((err, _req, reply) => {
@@ -165,9 +180,12 @@ export async function buildServer(d: ServerDeps) {
     desktopSessions.set(sid, { tokenId: t.tokenId, expires: Date.now() + 8 * 3600_000 });
     reply.header("set-cookie", `cp_desktop=${sid}; Domain=${cfg.fqdn}; Path=/; Max-Age=28800; Secure; HttpOnly; SameSite=Lax`);
     reply.header("referrer-policy", "no-referrer");
-    void bot.fillEmptyDesktop().catch((e) => console.warn("opening a browser on the desktop", e));
+    idle.touch();
     return reply.redirect(`https://${cfg.fqdn}:8443/?resize=scale`);
   });
+
+  // The live desktop's touches never pass through here, so the app reports them.
+  app.post("/active", { onRequest: guard("owner") }, async () => ({ ok: true }));
 
   /** Keep the machine on (also saved, so restarting the agent doesn't forget it). */
   async function setKeepOn(hours: number | "forever") {
@@ -217,7 +235,6 @@ export async function buildServer(d: ServerDeps) {
     const a = await authOf(req);
     if (!hasScope(a, "meetings")) return socket.close(4401, "unauthorized");
     const untrack = track(a, () => socket.close(4401, "link revoked"));
-    const release = idle.hold("live");
     socket.on("message", async (raw: Buffer) => {
       try {
         const msg = z
@@ -229,13 +246,18 @@ export async function buildServer(d: ServerDeps) {
         socket.send(JSON.stringify({ type: "error", error: (e as Error).message }));
       }
     });
-    const onState = (s: unknown) => socket.readyState === 1 && socket.send(JSON.stringify({ type: "state", state: s }));
+    // The meeting itself keeps the machine on, so this connection doesn't, and it ends with the meeting.
+    let inMeeting = bot.busy;
+    const onState = (s: unknown) => {
+      if (socket.readyState === 1) socket.send(JSON.stringify({ type: "state", state: s }));
+      if (inMeeting && !bot.busy) socket.close(1000, "meeting ended");
+      inMeeting = bot.busy;
+    };
     bot.on("state", onState);
     socket.send(JSON.stringify({ type: "state", state: bot.state }));
     socket.on("close", () => {
       bot.off("state", onState);
       void bot.endLive();
-      release();
       untrack();
     });
   });
@@ -266,29 +288,29 @@ export async function buildServer(d: ServerDeps) {
   app.get("/meetings/:id/files/:file", { onRequest: guard("meetings") }, async (req, reply) => {
     const { id, file } = req.params as { id: string; file: string };
     if (!/^[\w.-]+$/.test(file)) return reply.code(400).send({ error: "bad file" });
+    if (file === "recording.mp4") countDownload(reply); // being watched or saved; screenshots load by themselves
     return sendFile(reply, req, join(meetingsDir, safeId(id), file));
   });
   app.post("/meetings/:id/deliver", { onRequest: guard("meetings") }, async (req) => {
     const { id } = req.params as { id: string };
-    const meeting = control.meetings.find((m) => m.id === id);
-    if (!meeting) throw Object.assign(new Error("Meeting not in the current schedule"), { statusCode: 404 });
     const dir = join(meetingsDir, safeId(id));
+    if (!(await stat(dir).catch(() => null))) throw Object.assign(new Error("This meeting's files are no longer on the machine"), { statusCode: 404 });
+    // Half a recording would be marked as sent, and the full one skipped later.
+    if (bot.busy && bot.state.meetingId === id) throw Object.assign(new Error("This meeting is still running"), { statusCode: 409 });
+    const saved = JSON.parse(await readFile(join(dir, "meeting.json"), "utf8").catch(() => "null")) as Meeting | null;
+    const meeting = (await control.findMeeting(id)) ?? saved;
+    if (!meeting) throw Object.assign(new Error("This meeting was deleted, so where to send it is unknown"), { statusCode: 404 });
     const shots = JSON.parse(await readFile(join(dir, "shots.json"), "utf8").catch(() => "[]"));
     const rec = join(dir, "recording.mp4");
-    return d.delivery.deliver({
-      meeting,
-      dir,
-      shots,
-      recording: (await stat(rec).catch(() => null)) ? rec : null,
-      outcome: "done",
-      note: null,
-    });
+    const recording = (await stat(rec).catch(() => null)) ? rec : null;
+    const release = idle.hold("delivery");
+    return d.delivery.deliver({ meeting, dir, shots, recording, outcome: "done", note: null }).finally(release);
   });
 
   /* ------------------------------------------------------------ settings & integrations */
   app.get("/settings", { onRequest: guard("owner") }, async () => redact(await d.settings.read()));
   app.put("/settings", { onRequest: guard("owner") }, async (req) => {
-    const patch = Settings.partial().parse(req.body);
+    const patch = parsePatch(Settings, req.body);
     const next = await d.settings.update((cur) => {
       // Keep secrets when the client sends back the redacted placeholder.
       if (patch.google?.clientSecret === "••••" && cur.google) patch.google.clientSecret = cur.google.clientSecret;
@@ -361,14 +383,26 @@ export async function buildServer(d: ServerDeps) {
     const name = posix.basename(p).replace(/["\\\r\n]/g, "_");
     reply.header("content-type", "application/octet-stream").header("content-length", s.size);
     reply.header("content-disposition", `attachment; filename="${name}"`).header("x-content-type-options", "nosniff");
+    countDownload(reply);
     return reply.send(sfs.stream(p));
   });
-  app.put("/files", { onRequest: guard("files"), bodyLimit: 512 * 1024 * 1024 }, async (req, reply) => {
-    if (aiPaused(await authOf(req))) return reply.code(423).send({ error: PAUSED });
-    const p = sfs.resolve((req.query as { path?: string }).path ?? "");
-    await sfs.write(p, req.body as Buffer);
-    return { ok: true, path: p };
-  });
+  app.put(
+    "/files",
+    {
+      onRequest: guard("files"),
+      bodyLimit: 512 * 1024 * 1024,
+      preParsing: (_req, _reply, body, done) => {
+        body.on("data", () => idle.touch()); // a slow upload counts as use while data keeps coming
+        done(null, body);
+      },
+    },
+    async (req, reply) => {
+      if (aiPaused(await authOf(req))) return reply.code(423).send({ error: PAUSED });
+      const p = sfs.resolve((req.query as { path?: string }).path ?? "");
+      await sfs.write(p, req.body as Buffer);
+      return { ok: true, path: p };
+    },
+  );
   app.delete("/files", { onRequest: guard("files") }, async (req, reply) => {
     if (aiPaused(await authOf(req))) return reply.code(423).send({ error: PAUSED });
     await sfs.remove(sfs.resolve((req.query as { path?: string }).path ?? ""));
@@ -381,7 +415,6 @@ export async function buildServer(d: ServerDeps) {
     if (!hasScope(a, "terminal")) return socket.close(4401, "unauthorized");
     if (aiPaused(a)) return socket.close(4423, PAUSED);
     const pty = await import("node-pty");
-    const release = idle.hold("terminal");
     // Your own devices get the admin shell; AI and shared links get the sandbox user.
     // Neither inherits the agent's environment (which holds the signing key).
     const asOwner = hasScope(a, "owner") || !sandbox.user;
@@ -396,16 +429,26 @@ export async function buildServer(d: ServerDeps) {
       cwd: asOwner ? home : "/",
       env: cleanEnv(home, { TERM: "xterm-256color" }),
     });
-    sh.onData((data) => socket.readyState === 1 && socket.send(data));
+    // Typing and output count as use; an open terminal by itself doesn't.
+    let lastKey = Date.now();
+    idle.touch();
+    sh.onData((data) => {
+      if (Date.now() - lastKey < OUTPUT_COUNTS_MS) idle.touch();
+      if (socket.readyState === 1) socket.send(data);
+    });
     sh.onExit(() => socket.close());
-    socket.on("message", (raw: Buffer) => {
+    const typed = (keys: string) => {
+      lastKey = Date.now();
       idle.touch();
+      sh.write(keys);
+    };
+    socket.on("message", (raw: Buffer) => {
       try {
         const m = JSON.parse(raw.toString()) as { t: "i"; d: string } | { t: "r"; c: number; r: number };
-        if (m.t === "i") sh.write(m.d);
+        if (m.t === "i") typed(m.d);
         else if (m.t === "r") sh.resize(Math.max(10, m.c), Math.max(5, m.r));
       } catch {
-        sh.write(raw.toString());
+        typed(raw.toString());
       }
     });
     const end = () => socket.close(4401, "access ended");
@@ -413,7 +456,6 @@ export async function buildServer(d: ServerDeps) {
     if (!hasScope(a, "owner")) aiShells.add(end);
     socket.on("close", () => {
       sh.kill();
-      release();
       untrack();
       aiShells.delete(end);
     });
@@ -451,37 +493,42 @@ export async function buildServer(d: ServerDeps) {
     return { ok: true };
   });
 
-  // Phone trackpad: the phone moves the real pointer, like a laptop touchpad.
-  app.get("/desktop/input", { websocket: true }, async (socket, req) => {
+  /* ------------------------------------------------------------ files between you and the desktop's Downloads folder */
+  const downloads = new Downloads(join(cfg.home, "Downloads"));
+  // The phone's browser saves the file, and it can't send our token: it gets a link that opens this one file for 10 minutes.
+  const fileLinks = new Map<string, { name: string; tokenId: string | null; expires: number }>();
+  app.get("/downloads", { onRequest: guard("owner") }, () => downloads.list());
+  app.post("/downloads/link", { onRequest: guard("owner") }, async (req, reply) => {
+    const { name } = z.object({ name: z.string() }).parse(req.body);
+    if (!(await downloads.file(name))) return reply.code(404).send({ error: "This file is no longer on the machine" });
     const a = await authOf(req);
-    if (!hasScope(a, "owner")) return socket.close(4401, "unauthorized");
-    const untrack = track(a, () => socket.close(4401, "link revoked"));
-    socket.on("close", untrack);
-    socket.send(JSON.stringify({ t: "hello", ...(await x11.where().catch(() => ({ w: 1280, h: 800, x: 640, y: 400 }))) }));
-    // Run actions in order; of several moves waiting, only the newest matters.
-    const queue: Pointer[] = [];
-    let running = false;
-    const pump = async () => {
-      if (running) return;
-      running = true;
-      while (queue.length) {
-        const p = queue.shift()!;
-        if (p.t === "move" && queue[0]?.t === "move") continue;
-        await x11.pointer(p).catch((e) => console.warn("pointer", e));
-      }
-      running = false;
-    };
-    socket.on("message", (raw: Buffer) => {
-      let p;
-      try {
-        p = Pointer.safeParse(JSON.parse(raw.toString()));
-      } catch {
-        return;
-      }
-      if (!p.success || queue.length > 200) return;
-      idle.touch();
-      queue.push(p.data);
-      void pump();
+    for (const [k, v] of fileLinks) if (v.expires < Date.now()) fileLinks.delete(k);
+    const id = randomBytes(24).toString("base64url");
+    fileLinks.set(id, { name, tokenId: a?.kind === "scoped" ? a.claims.id : null, expires: Date.now() + 10 * 60_000 });
+    return { url: `https://${cfg.fqdn}/downloads/get/${id}` };
+  });
+  app.get("/downloads/get/:id", async (req, reply) => {
+    const l = fileLinks.get((req.params as { id: string }).id);
+    if (!l || l.expires < Date.now() || (l.tokenId && control.isRevoked(l.tokenId)) || !(await downloads.file(l.name)))
+      return reply.code(404).send({ error: "This download link has expired. Open the file from CloudPilot again." });
+    reply.header("cache-control", "no-store");
+    countDownload(reply);
+    return sendFile(reply, req, join(downloads.dir, l.name), true);
+  });
+  app.delete("/downloads", { onRequest: guard("owner") }, async (req, reply) => {
+    const { name = "" } = req.query as { name?: string };
+    if (!(await downloads.file(name))) return reply.code(404).send({ error: "This file is no longer on the machine" });
+    await rm(join(downloads.dir, name));
+    return { ok: true };
+  });
+  // Its own scope, so uploads go straight to disk instead of through memory.
+  await app.register(async (up) => {
+    up.removeAllContentTypeParsers();
+    up.addContentTypeParser("*", (_r, body, done) => done(null, body));
+    up.put("/downloads", { onRequest: guard("owner"), bodyLimit: 8 * 1024 ** 3 }, async (req) => {
+      const { name = "" } = req.query as { name?: string };
+      const body = (req.body as Readable | undefined) ?? Readable.from([]);
+      return { name: basename(await downloads.upload(name, body, Number(req.headers["content-length"] ?? 0), () => idle.touch())) };
     });
   });
 
@@ -510,7 +557,8 @@ export async function buildServer(d: ServerDeps) {
   const mcpHandler = async (req: FastifyRequest, reply: FastifyReply, token: string | null) => {
     const a = await authOf(req, token);
     if (!hasScope(a, "mcp")) return reply.code(401).send({ error: "MCP token required" });
-    idle.touch();
+    // An AI app left open keeps a GET waiting for news and may "ping" by itself; neither is use.
+    if (req.method !== "GET" && (req.body as { method?: string } | undefined)?.method !== "ping") idle.touch();
     const actor =
       a?.kind === "scoped"
         ? { id: a.claims.id, label: control.labels.get(a.claims.id) ?? `Link ${a.claims.id}` }
@@ -527,7 +575,7 @@ export async function buildServer(d: ServerDeps) {
           },
         }
       : undefined;
-    const server = buildMcpServer({ sandbox, fqdn: cfg.fqdn, onActivity: () => idle.touch(), activity: d.activity, actor, machine });
+    const server = buildMcpServer({ sandbox, fqdn: cfg.fqdn, onActivity: () => idle.touch(), hold: () => idle.hold("ai-command"), activity: d.activity, actor, machine });
     const transport = new StreamableHTTPServerTransport({ sessionIdGenerator: undefined, enableJsonResponse: true });
     reply.hijack();
     reply.raw.on("close", () => {
@@ -554,7 +602,10 @@ async function sendFile(reply: FastifyReply, req: FastifyRequest, path: string, 
   if (!s?.isFile()) return reply.code(404).send({ error: "Not found" });
   const type = MIME[extname(path).toLowerCase()] ?? "application/octet-stream";
   reply.header("content-type", type).header("accept-ranges", "bytes");
-  if (download) reply.header("content-disposition", `attachment; filename="${path.split(/[\\/]/).pop()}"`);
+  if (download) {
+    const name = encodeURIComponent(basename(path)).replace(/['()*]/g, (c) => `%${c.charCodeAt(0).toString(16)}`);
+    reply.header("content-disposition", `attachment; filename*=UTF-8''${name}`).header("x-content-type-options", "nosniff");
+  }
   const range = /^bytes=(\d*)-(\d*)$/.exec(req.headers.range ?? "");
   if (range) {
     const start = range[1] ? Number(range[1]) : 0;

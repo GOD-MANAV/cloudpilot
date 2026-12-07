@@ -126,7 +126,7 @@ write_files:
           height: 800
         allow_resize: false
       encoding:
-        max_frame_rate: 24
+        max_frame_rate: 60
       logging:
         log_writer_name: all
         log_dest: logfile

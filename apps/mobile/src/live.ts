@@ -11,7 +11,8 @@ export interface LiveSession {
   switchCamera(): void;
 }
 
-export async function startLive(wsUrl: string): Promise<LiveSession> {
+/** `onEnd` runs when the connection closes (the meeting ended, the machine stopped): camera and mic are off by then. */
+export async function startLive(wsUrl: string, onEnd: () => void): Promise<LiveSession> {
   const stream = (await mediaDevices.getUserMedia({
     audio: true,
     video: { facingMode: "user", width: 1280, height: 720, frameRate: 24 },
@@ -32,6 +33,7 @@ export async function startLive(wsUrl: string): Promise<LiveSession> {
   });
   const ws = new WebSocket(wsUrl);
   const stop = () => {
+    ws.onclose = null; // stopped here, so it isn't news
     try {
       if (ws.readyState === WebSocket.OPEN) ws.send(JSON.stringify({ type: "end" }));
     } catch {
@@ -44,6 +46,11 @@ export async function startLive(wsUrl: string): Promise<LiveSession> {
   await new Promise<void>((resolve, reject) => {
     ws.onopen = () => ws.send(JSON.stringify({ type: "offer", sdp: pc.localDescription?.sdp }));
     ws.onerror = () => reject(new Error("Couldn't reach the machine"));
+    ws.onclose = () => {
+      stop(); // never leave the camera on after the connection is gone
+      reject(new Error("The connection to the meeting closed")); // does nothing once we're live
+      onEnd();
+    };
     ws.onmessage = async (ev) => {
       const m = JSON.parse(String(ev.data)) as { type: string; sdp?: string; error?: string };
       if (m.type === "answer" && m.sdp) {

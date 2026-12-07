@@ -104,7 +104,8 @@ export function safeZone(tz: string | undefined): string {
   }
 }
 
-/** "YYYY-MM-DD" of an instant in the owner's time zone (folder names, so a 2 am meeting isn't filed under the day before). */
-export function localDay(iso: string, tz: string | undefined): string {
-  return new Intl.DateTimeFormat("en-CA", { timeZone: safeZone(tz), year: "numeric", month: "2-digit", day: "2-digit" }).format(new Date(iso));
+/** "YYYY-MM-DD HH-MM" of an instant in the owner's time zone (folder names, so a 2 am meeting isn't filed under the day before). */
+export function localDayTime(iso: string, tz: string | undefined): string {
+  // Swedish dates already read "YYYY-MM-DD HH:MM"; file names on Windows can't have the colon.
+  return new Date(iso).toLocaleString("sv-SE", { timeZone: safeZone(tz), dateStyle: "short", timeStyle: "short" }).replace(":", "-");
 }

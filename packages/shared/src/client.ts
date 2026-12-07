@@ -82,7 +82,7 @@ export const AgentSettings = z
     idleMinutes: z.number().optional(),
     keepOnIdleMinutes: z.number().default(60),
     ntfy: z.object({ enabled: z.boolean(), server: z.string(), topic: z.string().optional() }),
-    notify: z.object({ joined: z.boolean(), waitingRoom: z.boolean(), finished: z.boolean(), aiActivity: z.boolean() }),
+    notify: z.object({ joined: z.boolean(), waitingRoom: z.boolean(), finished: z.boolean(), aiActivity: z.boolean(), machineOn: z.boolean().default(true) }),
     privateNotifications: z.boolean().default(false),
     announceRecording: z.boolean().default(true),
     recordingNotice: z.string().default("Heads-up: I'm recording this meeting for my own notes."),
@@ -99,6 +99,9 @@ export const AccountInfo = z.object({
 });
 export type AccountInfo = z.infer<typeof AccountInfo>;
 export type AccountPlatformId = AccountInfo["platform"];
+
+export const MachineFile = z.object({ name: z.string(), bytes: z.number(), modifiedAt: z.string() });
+export type MachineFile = z.infer<typeof MachineFile>;
 
 export const ActivityEntry = z.object({
   id: z.string(),
@@ -249,8 +252,9 @@ export class CloudPilotClient {
   }
   /** Calendars checked every hour. The links themselves are secret and never sent back. */
   listCalendars() {
-    return this.ctl(z.array(z.object({ id: z.string(), host: z.string() })), "/calendars");
+    return this.ctl(z.array(z.object({ id: z.string(), host: z.string(), name: z.string().nullable().default(null) })), "/calendars");
   }
+  /** Also removes its upcoming meetings. */
   removeCalendar(id: string) {
     return this.ctl(null, `/calendars/${encodeURIComponent(id)}`, { method: "DELETE" });
   }
@@ -387,6 +391,40 @@ export class CloudPilotClient {
   }
   desktopKey(key: "Return" | "Tab" | "BackSpace" | "Escape" | "ctrl+a" | "ctrl+v" | "ctrl+l" | "F5" | "Up" | "Down" | "Left" | "Right") {
     return this.agent(null, "/desktop/key", { method: "POST", body: JSON.stringify({ key }) });
+  }
+  /** You're using the machine in a way it can't see (touching the live desktop): restart its idle timer. */
+  stillHere() {
+    return this.agent(null, "/active", { method: "POST" });
+  }
+
+  /* ---------------- files in the desktop's Downloads folder ---------------- */
+  /** Newest first. */
+  async downloads() {
+    try {
+      return await this.agent(MachineFile.array(), "/downloads");
+    } catch (e) {
+      if (e instanceof ApiError && e.status === 404) throw new ApiError(404, "The machine's software is too old for this. Update the machine first.");
+      throw e;
+    }
+  }
+  /** Where to PUT a file's bytes so it lands in Downloads (the phone uploads natively, straight from storage). */
+  async uploadTarget(name: string) {
+    return {
+      url: `${await this.ensureAgent()}/downloads?name=${encodeURIComponent(name)}`,
+      headers: { authorization: `Bearer ${this.opts.token}`, "content-type": "application/octet-stream" },
+    };
+  }
+  async sendFile(name: string, body: Blob) {
+    const { url, headers } = await this.uploadTarget(name);
+    const res = await this.f(url, { method: "PUT", headers, body });
+    if (!res.ok) throw new ApiError(res.status, ((await res.json().catch(() => ({}))) as { error?: string }).error ?? "Sending the file failed");
+  }
+  /** A link a browser can open to save this one file; works for 10 minutes. */
+  async downloadLink(name: string): Promise<string> {
+    return (await this.agent(z.object({ url: z.string() }), "/downloads/link", { method: "POST", body: JSON.stringify({ name }) })).url;
+  }
+  deleteDownload(name: string) {
+    return this.agent(null, `/downloads?name=${encodeURIComponent(name)}`, { method: "DELETE" });
   }
 
   activity() {

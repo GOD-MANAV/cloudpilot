@@ -4,7 +4,7 @@ import nodemailer from "nodemailer";
 import sharp from "sharp";
 import type { FinishedMeeting } from "../bot/runner.js";
 import type { Settings } from "../settings.js";
-import { buildMime, localDay, summaryHtml, type InlineImage } from "./email.js";
+import { buildMime, localDayTime, summaryHtml, type InlineImage } from "./email.js";
 import type { Google } from "./google.js";
 
 export interface DeliveryReport {
@@ -58,18 +58,20 @@ export class Delivery {
       errors: [],
     };
     const gStatus = await this.google.status();
-    const prev = JSON.parse(await readFile(join(f.dir, "delivery.json"), "utf8").catch(() => "null")) as DeliveryReport | null;
+    let prev = JSON.parse(await readFile(join(f.dir, "delivery.json"), "utf8").catch(() => "null")) as DeliveryReport | null;
 
     // 1. Drive: each file on its own, so one failure doesn't skip the rest.
     if (pol.drive) {
       try {
         if (!gStatus.connected) throw new Error("Google not connected");
+        // The folder from last time was deleted: start over, or the files marked as uploaded would be skipped.
+        if (prev?.driveFolderId && !(await this.google.exists(prev.driveFolderId))) prev = null;
         let folderId = prev?.driveFolderId ?? null;
         report.driveFolderUrl = prev?.driveFolderUrl ?? null;
         if (!folderId) {
           const root = await this.google.rootFolder(settings.google?.driveFolderId);
-          const day = localDay(f.meeting.startAt, settings.timeZone);
-          const folder = await this.google.createFolder(`${day} · ${f.meeting.title}`, root);
+          const when = localDayTime(f.meeting.startAt, settings.timeZone);
+          const folder = await this.google.createFolder(`${when} · ${f.meeting.title}`, root);
           folderId = folder.id;
           report.driveFolderUrl = folder.webViewLink;
         }

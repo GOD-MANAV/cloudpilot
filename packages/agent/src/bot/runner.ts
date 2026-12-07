@@ -1,5 +1,5 @@
 import { EventEmitter } from "node:events";
-import { mkdir, readFile } from "node:fs/promises";
+import { mkdir, readFile, writeFile } from "node:fs/promises";
 import { fileURLToPath } from "node:url";
 import { extname, join } from "node:path";
 import { chromium, type BrowserContext, type Page } from "playwright-core";
@@ -12,9 +12,13 @@ import type { AdapterContext } from "./adapters/types.js";
 import { MEETING_SINK, Recorder, ensureAudioSink } from "./recorder.js";
 import { joinStall } from "./join-watch.js";
 import { ShotEngine } from "./shots.js";
+import { Downloads } from "../downloads.js";
 import { X11, sleep } from "./x11.js";
 
 const INJECT = fileURLToPath(new URL("../inject/media.js", import.meta.url));
+
+/** An error the app shows as written (without a status code it only says "Internal error"). */
+const refuse = (msg: string) => Object.assign(new Error(msg), { statusCode: 409 });
 
 export interface FinishedMeeting {
   meeting: Meeting;
@@ -110,6 +114,12 @@ export class BotRunner extends EventEmitter<BotEvents> {
       permissions: ["camera", "microphone", "notifications"],
     });
     await ctx.addInitScript({ path: INJECT });
+    // Playwright keeps downloads under random names and deletes them when Chrome closes: save them like a normal Chrome does.
+    const downloads = new Downloads(join(this.cfg.home, "Downloads"));
+    const saveDownloads = (p: Page) =>
+      p.on("download", (d) => void downloads.add(d.suggestedFilename(), (part) => d.saveAs(part)).catch((e) => console.warn("download", e)));
+    ctx.pages().forEach(saveDownloads);
+    ctx.on("page", saveDownloads);
     ctx.on("close", () => {
       this.ctx = null;
       this.page = null;
@@ -123,13 +133,6 @@ export class BotRunner extends EventEmitter<BotEvents> {
     const page = ctx.pages().find((p) => p !== this.page) ?? (await ctx.newPage());
     await page.goto(url);
     await page.bringToFront();
-  }
-
-  /** An empty desktop looks broken on a phone, so put a browser on it. Leaves open windows and meetings alone. */
-  async fillEmptyDesktop() {
-    if (this.busy || this.ctx || this.launching || (await this.x11.hasWindow())) return;
-    const page = (await this.browser()).pages()[0];
-    if (!this.busy && page?.url() === "about:blank") await page.goto("https://www.google.com/");
   }
 
   /** Load a URL in a throw-away tab and report where it ended up (used to check sign-in state). */
@@ -159,7 +162,6 @@ export class BotRunner extends EventEmitter<BotEvents> {
       page: this.page!,
       x11: this.x11,
       guestName: m.joinAs === "guest" ? m.guestName ?? "CloudPilot" : null,
-      startWithCamera: m.presence === "static-image",
     };
   }
 
@@ -172,10 +174,12 @@ export class BotRunner extends EventEmitter<BotEvents> {
     const settings = await this.getSettings();
     const dir = join(this.cfg.dataDir, "meetings", meeting.id);
     await mkdir(dir, { recursive: true });
+    // Kept with the files, so "Send again" still knows the meeting once it has left the schedule.
+    await writeFile(join(dir, "meeting.json"), JSON.stringify(meeting)).catch((e) => console.warn("meeting.json", e));
     this.set({
       meetingId: meeting.id,
       phase: "launching",
-      camera: meeting.presence === "static-image" ? "static-image" : "off",
+      camera: "off",
       mic: "muted",
       recording: false,
       screenshots: 0,
@@ -189,19 +193,6 @@ export class BotRunner extends EventEmitter<BotEvents> {
       this.page = await ctx.newPage();
       await this.page.bringToFront();
       await this.page.goto(this.adapter.joinUrl(meeting.url), { waitUntil: "domcontentloaded", timeout: 60_000 });
-
-      if (meeting.presence === "static-image" && settings.staticImageFile) {
-        const img = await readFile(settings.staticImageFile);
-        const mime = extname(settings.staticImageFile).toLowerCase() === ".png" ? "image/png" : "image/jpeg";
-        await this.page.evaluate(
-          async ([d]) => {
-            const cp = (window as unknown as { __cp: { setImage(u: string): Promise<void>; setMode(m: string): string } }).__cp;
-            await cp.setImage(d!);
-            cp.setMode("image");
-          },
-          [`data:${mime};base64,${img.toString("base64")}`],
-        );
-      }
 
       this.set({ phase: "joining", message: `Joining ${this.adapter.name}…` });
       await this.adapter.join(this.adapterCtx());
@@ -257,6 +248,12 @@ export class BotRunner extends EventEmitter<BotEvents> {
         });
         await this.shotsEngine.init();
         this.shotsEngine.start(meeting.screenshots);
+        // Only now: the pages on the way in (Teams' "Continue on this browser") can drop a photo loaded earlier.
+        if (meeting.presence === "static-image")
+          await this.oneAtATime(() => this.showPhoto()).catch((e: Error) => {
+            this.set({ message: `Your photo isn't showing. ${e.message}` });
+            this.emit("notify", { title: "Photo not showing", body: `${meeting.title}: ${e.message}` });
+          });
       }
 
       if (where === "ended") return this.finish(dir, inMeeting ? "done" : "failed", inMeeting ? null : "Couldn't join (meeting ended or access denied)");
@@ -311,15 +308,62 @@ export class BotRunner extends EventEmitter<BotEvents> {
 
   /* ------------------------------------------------------------ live controls */
 
-  private async ensureCamera(on: boolean) {
-    const cur = await this.adapter!.isCameraOn(this.page!);
-    if (cur !== null && cur !== on) await this.adapter!.toggleCamera(this.adapterCtx());
+  /** Camera and mic changes run one after another: two at once would both see "off", both toggle, and end up off. */
+  private mediaQueue: Promise<unknown> = Promise.resolve();
+  private oneAtATime<T>(fn: () => Promise<T>): Promise<T> {
+    const run = this.mediaQueue.then(fn);
+    this.mediaQueue = run.catch(() => undefined);
+    return run;
   }
-  private async ensureMic(on: boolean) {
-    const cur = await this.adapter!.isMicOn(this.page!);
-    if (cur !== null && cur !== on) await this.adapter!.toggleMic(this.adapterCtx());
+
+  /**
+   * Toggle only when the page shows the opposite state, then wait until it shows the new one,
+   * so the next change can't read the old state and undo this one.
+   */
+  private async ensure(what: "camera" | "microphone", on: boolean) {
+    const adapter = this.adapter!;
+    const page = this.page!;
+    const readUntil = async (ok: (v: boolean | null) => boolean) => {
+      for (let i = 0; ; i++) {
+        const v = await (what === "camera" ? adapter.isCameraOn(page) : adapter.isMicOn(page));
+        if (ok(v) || i >= 20) return v;
+        await sleep(250);
+      }
+    };
+    // The shortcuts go to the tab in front, and the buttons can hide until the mouse moves.
+    await page.bringToFront();
+    await page.mouse.move(600, 400, { steps: 2 });
+    const cur = await readUntil((v) => v !== null);
+    if (cur === null) throw refuse(`Couldn't find the ${what} button in the meeting.`);
+    if (cur === on) return;
+    await (what === "camera" ? adapter.toggleCamera(this.adapterCtx()) : adapter.toggleMic(this.adapterCtx()));
+    if ((await readUntil((v) => v === on)) !== on) throw refuse(`The ${what} didn't turn ${on ? "on" : "off"}. The host may not allow it.`);
   }
-  private setMode(mode: "off" | "image" | "live") {
+
+  /** Show the owner's photo: load it into the page that is open now, then make sure the camera is on. */
+  private async showPhoto() {
+    const file = (await this.getSettings()).staticImageFile;
+    const img = file ? await readFile(file).catch(() => null) : null;
+    if (!file || !img) throw refuse("No photo saved. Add your meeting photo in Settings first.");
+    const mime = extname(file).toLowerCase() === ".png" ? "image/png" : "image/jpeg";
+    await this.page!
+      .evaluate(
+        async ([d]) => {
+          const cp = (window as unknown as { __cp: { setImage(u: string): Promise<void>; setMode(m: string): string } }).__cp;
+          await cp.setImage(d!);
+          cp.setMode("image");
+        },
+        [`data:${mime};base64,${img.toString("base64")}`],
+      )
+      .catch((e) => {
+        console.warn("photo", e);
+        throw refuse("The saved photo couldn't be opened in the meeting. Try uploading it again.");
+      });
+    await this.ensure("camera", true);
+    this.set({ camera: "static-image" });
+  }
+
+  private setMode(mode: "off" | "live") {
     return this.page!.evaluate((m) => (window as unknown as { __cp: { setMode(m: string): string } }).__cp.setMode(m), mode);
   }
 
@@ -327,7 +371,7 @@ export class BotRunner extends EventEmitter<BotEvents> {
     if (this.state.phase !== "in-meeting" && cmd.type !== "leave") {
       if (cmd.type === "screenshot" && this.page) {
         // allow manual shots in the waiting room too
-      } else throw new Error("Not in a meeting");
+      } else throw refuse("Not in a meeting");
     }
     const ctx = this.adapterCtx();
     switch (cmd.type) {
@@ -344,21 +388,22 @@ export class BotRunner extends EventEmitter<BotEvents> {
         await this.adapter!.raiseHand(ctx);
         break;
       case "camera":
-        if (cmd.mode === "off") {
-          await this.setMode("off");
-          await this.ensureCamera(false);
-        } else {
+        await this.oneAtATime(async () => {
+          if (cmd.mode === "static-image") return this.showPhoto();
           if (cmd.mode === "live" && this.state.camera !== "live" && !(await this.liveConnected()))
-            throw new Error("Connect your phone camera first (Go live)");
-          await this.setMode(cmd.mode === "live" ? "live" : "image");
-          await this.ensureCamera(true);
-        }
-        this.set({ camera: cmd.mode });
+            throw refuse("Connect your phone camera first (Go live)");
+          await this.setMode(cmd.mode);
+          if (cmd.mode === "off") this.set({ camera: "off" }); // you're hidden from here on, even if the button below doesn't react
+          await this.ensure("camera", cmd.mode === "live");
+          this.set({ camera: cmd.mode });
+        });
         break;
       case "mic":
-        if (cmd.mode === "live" && !(await this.liveConnected())) throw new Error("Connect your phone mic first (Go live)");
-        await this.ensureMic(cmd.mode === "live");
-        this.set({ mic: cmd.mode });
+        await this.oneAtATime(async () => {
+          if (cmd.mode === "live" && !(await this.liveConnected())) throw refuse("Connect your phone mic first (Go live)");
+          await this.ensure("microphone", cmd.mode === "live");
+          this.set({ mic: cmd.mode });
+        });
         break;
       case "leave":
         this.stopRequested = true;
@@ -368,28 +413,33 @@ export class BotRunner extends EventEmitter<BotEvents> {
   }
 
   private async liveConnected(): Promise<boolean> {
-    return (await this.page?.evaluate(() => (window as unknown as { __cp: { mode: string } }).__cp.mode).catch(() => "off")) === "live";
+    return (await this.page?.evaluate(() => (window as unknown as { __cp: { live: boolean } }).__cp.live).catch(() => false)) === true;
   }
 
   /** Phone → meeting: accept the phone's WebRTC offer inside the meeting tab. */
-  async acceptPhoneOffer(sdp: string): Promise<string> {
-    if (!this.page || this.state.phase !== "in-meeting") throw new Error("Not in a meeting");
-    const answer = await this.page.evaluate(
-      (o) => (window as unknown as { __cp: { acceptOffer(s: string): Promise<string> } }).__cp.acceptOffer(o),
-      sdp,
-    );
-    // Going live shows your camera immediately; the mic stays muted until you unmute.
-    await this.ensureCamera(true);
-    this.set({ camera: "live" });
-    return answer;
+  acceptPhoneOffer(sdp: string): Promise<string> {
+    return this.oneAtATime(async () => {
+      if (!this.page || this.state.phase !== "in-meeting") throw refuse("Not in a meeting");
+      const answer = await this.page.evaluate(
+        (o) => (window as unknown as { __cp: { acceptOffer(s: string): Promise<string> } }).__cp.acceptOffer(o),
+        sdp,
+      );
+      // Going live shows your camera immediately; the mic stays muted until you unmute.
+      await this.ensure("camera", true);
+      this.set({ camera: "live" });
+      return answer;
+    });
   }
 
-  async endLive() {
-    if (!this.page) return;
-    await this.page.evaluate(() => (window as unknown as { __cp: { endLive(): void } }).__cp.endLive()).catch(() => undefined);
-    await this.ensureMic(false).catch(() => undefined);
-    await this.ensureCamera(this.meeting?.presence === "static-image").catch(() => undefined);
-    this.set({ camera: this.meeting?.presence === "static-image" ? "static-image" : "off", mic: "muted" });
+  endLive(): Promise<void> {
+    return this.oneAtATime(async () => {
+      if (!this.page || this.state.phase !== "in-meeting") return; // finish() cleans up when the meeting ends
+      await this.page.evaluate(() => (window as unknown as { __cp: { endLive(): void } }).__cp.endLive()).catch(() => undefined);
+      await this.ensure("microphone", false).catch(() => undefined);
+      this.set({ camera: "off", mic: "muted" });
+      if (this.meeting?.presence === "static-image") await this.showPhoto().catch((e) => console.warn("photo after live:", e));
+      else await this.ensure("camera", false).catch(() => undefined);
+    });
   }
 
   /** JPEG of the current meeting tab (for previews). */

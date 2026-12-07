@@ -95,9 +95,11 @@ export const Settings = z.object({
       waitingRoom: z.boolean().default(true),
       finished: z.boolean().default(true),
       aiActivity: z.boolean().default(true),
+      /** Every 2 hours the machine has been on (not during a meeting). */
+      machineOn: z.boolean().default(true),
     })
-    .default({ joined: true, waitingRoom: true, finished: true, aiActivity: true }),
-  /** IANA zone used in emails. */
+    .default({ joined: true, waitingRoom: true, finished: true, aiActivity: true, machineOn: true }),
+  /** IANA zone used in emails and Drive folder names. */
   timeZone: z.string().default("Asia/Kolkata"),
 });
 export type Settings = z.infer<typeof Settings>;

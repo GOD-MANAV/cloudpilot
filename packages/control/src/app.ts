@@ -12,13 +12,15 @@ import {
   detectPlatform,
   hasScope,
   newId,
-  parseIcs,
+  parseCalendar,
+  parsePatch,
   sha256Hex,
   safeEqual,
   signToken,
   totpStep,
   type AccessTokenInfo,
   type AuthResult,
+  type IcsEvent,
   type TokenScope,
   type UsageSummary,
   type VmStatus,
@@ -84,6 +86,11 @@ export function fallbackSizes(want: string, cpu: ControlSettings["cpu"] = "any")
   const maker = (k: string) => VM_SIZES[k as VmSize]?.cpu;
   return all.sort((a, b) => Number(maker(a) !== cpu) - Number(maker(b) !== cpu));
 }
+/** Calendars are imported this far ahead. */
+const ICS_AHEAD_MS = 14 * 24 * 3600_000;
+/** How long after "Join now" the machine may still be on its way to the meeting. */
+const JOIN_NOW_MS = 15 * 60_000;
+const joinPending = (m: Meeting, t: number) => !!m.joinNowAt && t - Date.parse(m.joinNowAt) < JOIN_NOW_MS;
 const monthOf =(d: Date) => d.toISOString().slice(0, 7);
 
 /** Meetings the VM should be on for, right now. */
@@ -91,11 +98,33 @@ export function dueMeetings(meetings: Meeting[], now: Date, prejoinMinutes: numb
   const t = now.getTime();
   return meetings.filter((m) => {
     if (m.status === "cancelled" || m.status === "done" || m.status === "failed") return false;
-    if (m.joinNowAt && t - Date.parse(m.joinNowAt) < 15 * 60_000) return true;
+    if (joinPending(m, t)) return true;
     if (!m.autoJoin) return false;
     const start = Date.parse(m.startAt) - prejoinMinutes * 60_000;
     const end = Date.parse(m.endAt) + m.overrunMinutes * 60_000;
     return t >= start && t < end;
+  });
+}
+
+/** The bot leaves a "Join now" meeting after this long, whatever its end time (agent: bot/runner.ts). */
+const JOIN_NOW_MAX_MS = 4 * 3600_000;
+/** Room for booting before the bot gets in, and for saving the recording after it leaves. */
+const LIVE_GRACE_MS = 30 * 60_000;
+
+/**
+ * Meetings the bot may really be in. If the machine dies mid-meeting the status stays "live" for
+ * good, so it stops counting once the bot would have left by itself.
+ */
+export function runningMeetings(meetings: Meeting[], now: Date): Meeting[] {
+  const t = now.getTime();
+  return meetings.filter((m) => {
+    if (m.status !== "live" && m.status !== "joining") return false;
+    const end = Date.parse(m.endAt) + m.overrunMinutes * 60_000 + LIVE_GRACE_MS;
+    if (!m.joinNowAt) return t < end;
+    if (t < Date.parse(m.joinNowAt) + JOIN_NOW_MAX_MS + LIVE_GRACE_MS) return true;
+    // "Join now" was pressed long before the start, and the bot joined again at the scheduled time.
+    const start = Date.parse(m.startAt);
+    return t >= start - LIVE_GRACE_MS && t < Math.max(end, start + JOIN_NOW_MAX_MS + LIVE_GRACE_MS);
   });
 }
 
@@ -291,8 +320,7 @@ export function createApp(deps: AppDeps) {
       if (method === "POST" && seg[1] === "restart") {
         need(a, "owner");
         const { purpose } = z.object({ purpose: StartPurpose.default("dev") }).parse(req.body ?? {});
-        const live = (await store.listMeetings()).some((m) => m.status === "live" || m.status === "joining");
-        if (live) throw new HttpError(409, "A meeting is running. Restart after it ends.");
+        if (runningMeetings(await store.listMeetings(), now()).length) throw new HttpError(409, "A meeting is running. Restart after it ends.");
         const s = await vm.status();
         if (s.power !== "running" && s.power !== "starting") return ok(await startVm(purpose));
         await store.setFlag("restart-for", purpose);
@@ -338,7 +366,7 @@ export function createApp(deps: AppDeps) {
       }
       if (method === "PUT") {
         need(a, "owner");
-        const patch = ControlSettings.partial().parse(req.body);
+        const patch = parsePatch(ControlSettings, req.body);
         const next = ControlSettings.parse({ ...(await controlSettings()), ...stripUndefined(patch) });
         await store.setFlag("control-settings", JSON.stringify(next));
         return ok(next);
@@ -358,10 +386,16 @@ export function createApp(deps: AppDeps) {
     if (seg[0] === "calendars") {
       need(a, "owner");
       const list = await Promise.all((await calendars()).map(async (url) => ({ id: await shortHash(url), host: new URL(url).hostname, url })));
-      if (method === "GET" && seg.length === 1) return ok(list.map(({ id, host }) => ({ id, host })));
+      if (method === "GET" && seg.length === 1)
+        return ok(await Promise.all(list.map(async ({ id, host }) => ({ id, host, name: (await calendarInfo(id)).name ?? null }))));
       if (method === "DELETE" && seg.length === 2) {
-        const keep = list.filter((x) => x.id !== seg[1]).map((x) => x.url);
+        const id = seg[1]!;
+        const keep = list.filter((x) => x.id !== id).map((x) => x.url);
         await store.setFlag("ics-url", keep.length ? keep.join("\n") : null);
+        await store.setFlag(`ics-info-${id}`, null);
+        // Meetings imported before calendars were remembered: theirs is known only if it was the last one.
+        for (const m of await store.listMeetings())
+          if (m.source === "ics" && (m.ics ? m.ics.calendars.includes(id) : !keep.length)) await dropFromCalendar(m.id, id);
         return { status: 204 };
       }
     }
@@ -370,7 +404,7 @@ export function createApp(deps: AppDeps) {
     if (seg[0] === "meetings") {
       need(a, "meetings");
       if (method === "GET" && seg.length === 1) {
-        const list = await store.listMeetings();
+        const list = (await store.listMeetings()).filter((m) => !(m.source === "ics" && m.status === "cancelled"));
         return ok(list.sort((x, y) => x.startAt.localeCompare(y.startAt)));
       }
       if (method === "POST" && seg.length === 1) {
@@ -392,23 +426,26 @@ export function createApp(deps: AppDeps) {
       }
       if (method === "POST" && seg[1] === "import-ics") {
         const { icsUrl } = z.object({ icsUrl: IcsUrl }).parse(req.body);
-        return ok(await importIcs(icsUrl));
+        return ok(await importIcs(icsUrl, true));
       }
       const id = seg[1];
       if (!id) throw new HttpError(404, "Not found");
       const existing = await store.getMeeting(id);
       if (!existing) throw new HttpError(404, "Meeting not found");
       if (method === "PATCH" && seg.length === 2) {
-        const patch = MeetingInput.partial()
-          .extend({ status: Meeting.shape.status.optional(), note: z.string().nullable().optional() })
-          .parse(req.body);
+        const patch = parsePatch(MeetingInput.extend({ status: Meeting.shape.status, note: z.string().nullable() }), req.body);
         const merged = Meeting.parse({ ...existing, ...stripUndefined(patch) });
         merged.platform = detectPlatform(merged.url);
         await store.putMeeting(merged);
         return ok(merged);
       }
       if (method === "DELETE" && seg.length === 2) {
-        await store.deleteMeeting(id);
+        // The stops leave the machine alone because of this meeting, so it can't vanish while the bot is in it.
+        if (runningMeetings([existing], now()).length && (await vm.status()).power === "running")
+          throw new HttpError(409, "CloudPilot is in this meeting. Leave it first, then delete it.");
+        // Still in your calendar: remember that you removed it, or the next hourly check adds it again.
+        if (existing.ics && Date.parse(existing.endAt) > now().getTime()) await store.putMeeting({ ...existing, status: "cancelled", autoJoin: false, joinNowAt: null });
+        else await store.deleteMeeting(id);
         return { status: 204 };
       }
       if (method === "POST" && seg[2] === "join-now") {
@@ -457,8 +494,14 @@ export function createApp(deps: AppDeps) {
     if (method === "GET" && path === "/agent/sync") {
       need(a, "meetings");
       const t = now().getTime();
-      const meetings = (await store.listMeetings()).filter(
-        (m) => Date.parse(m.endAt) + m.overrunMinutes * 60_000 > t && Date.parse(m.startAt) - t < 24 * 3600_000,
+      const all = await store.listMeetings();
+      const running = runningMeetings(all, now());
+      const meetings = all.filter(
+        (m) =>
+          (Date.parse(m.endAt) + m.overrunMinutes * 60_000 > t && Date.parse(m.startAt) - t < 24 * 3600_000) ||
+          // "Join now" counts whatever the planned time, or the machine starts and nobody joins.
+          joinPending(m, t) ||
+          running.includes(m),
       );
       return ok({
         meetings,
@@ -540,7 +583,11 @@ export function createApp(deps: AppDeps) {
     return { status: 201, body: { info, token } };
   }
 
-  async function importIcs(icsUrl: string): Promise<Meeting[]> {
+  /**
+   * Brings the next 14 days of a calendar in line with its feed: new events are added, moved ones
+   * keep your choices, and upcoming meetings that left the feed go. `adding`: connect it too.
+   */
+  async function importIcs(icsUrl: string, adding: boolean): Promise<Meeting[]> {
     if (!IcsUrl.safeParse(icsUrl).success) throw new HttpError(400, "Calendar link must be a public https:// URL");
     const f = deps.fetch ?? fetch;
     const res = await f(icsUrl, { redirect: "error", signal: AbortSignal.timeout(15_000) });
@@ -548,35 +595,116 @@ export function createApp(deps: AppDeps) {
     const body = await res.text();
     if (body.length > 5_000_000) throw new HttpError(400, "Calendar file is too large");
     if (!body.includes("BEGIN:VCALENDAR")) throw new HttpError(400, "That link isn't a calendar. Copy the iCal/ICS address, not the calendar's web page.");
-    const events = parseIcs(body, { from: now(), to: new Date(now().getTime() + 14 * 24 * 3600_000) });
+    // Half a calendar would look like the other half was cancelled.
+    if (!body.trimEnd().endsWith("END:VCALENDAR")) throw new HttpError(400, "The calendar download was cut short. Try again.");
+    const urls = await calendars();
+    if (!adding && !urls.includes(icsUrl)) return []; // removed while it was downloading
+
+    const calId = await shortHash(icsUrl);
+    const t = now().getTime();
+    const to = t + ICS_AHEAD_MS;
+    const cal = parseCalendar(body, { from: new Date(t), to: new Date(to) });
+    const stored = (await store.listMeetings()).filter((m) => m.source === "ics").sort((a, b) => b.startAt.localeCompare(a.startAt));
+    const uids = new Set(stored.map((m) => m.ics?.uid));
+    // Past the 14 days only to follow a meeting we already have; nothing new is added there.
+    const events = cal.events.filter((e) => e.end.getTime() >= t && (e.start.getTime() <= to || uids.has(e.uid)));
+    for (const e of events) e.title = e.title.slice(0, 200) || "(untitled)"; // one odd title shouldn't fail the refresh
+
+    // 1. Find the meeting each event already has.
+    const left = new Set(stored);
+    const found = new Map<IcsEvent, Meeting>();
+    const again = new Map<IcsEvent, Meeting>(); // held before and moved to a new time: a new meeting with the same choices
+    const ids = new Map<IcsEvent, string>();
+    const claim = (e: IcsEvent, m: Meeting) => (found.set(e, m), left.delete(m));
+    const canMove = (m: Meeting) => (m.status === "scheduled" || m.status === "cancelled") && Date.parse(m.endAt) > t;
+    for (const e of events) {
+      const id = "ics_" + (await shortHash(`${e.uid}|${e.start.toISOString()}`));
+      ids.set(e, id);
+      // Imported before the event was remembered: its id still says which one it is.
+      const same = [...left].filter((m) => (m.ics ? m.ics.uid === e.uid && m.ics.slot === e.slot : m.id === id));
+      const m =
+        same.find((x) => !x.ics || Date.parse(x.startAt) === e.start.getTime()) ??
+        same.find(canMove) ??
+        same.find((x) => (x.status === "live" || x.status === "joining") && e.start.getTime() <= Date.parse(x.endAt));
+      if (m) claim(e, m);
+      else if (same[0]) again.set(e, same[0]);
+    }
+
+    // 2. A whole series that moved (or an event deleted and made again) has new identities: pair what
+    //    disappeared with the nearest that appeared. A date that only just came within 14 days didn't move.
+    const others = await Promise.all(urls.filter((u) => u !== icsUrl).map(async (u) => calendarInfo(await shortHash(u))));
+    // A meeting without a known calendar may be any calendar's until each has been read once.
+    const ours = (m: Meeting) => (m.ics ? m.ics.calendars.includes(calId) : others.every((o) => o.checkedAt));
+    const alike = (m: Meeting, e: IcsEvent) => m.ics?.uid === e.uid || (m.title === e.title && m.url === e.meetingUrl);
+    const lastTo = ((await calendarInfo(calId)).checkedAt ?? t - 3600_000) + ICS_AHEAD_MS;
+    const gap = ([e, m]: [IcsEvent, Meeting]) => Math.abs(e.start.getTime() - Date.parse(m.startAt));
+    const movable = [...left].filter((m) => canMove(m) && ours(m));
+    const pairs = events
+      .filter((e) => !found.has(e) && !again.has(e) && e.start.getTime() <= lastTo)
+      .flatMap((e) => movable.filter((m) => alike(m, e)).map((m): [IcsEvent, Meeting] => [e, m]))
+      .sort((a, b) => gap(a) - gap(b));
+    for (const [e, m] of pairs) if (!found.has(e) && left.has(m)) claim(e, m);
+
+    // 3. Save.
     const out: Meeting[] = [];
     for (const e of events) {
-      if (!e.meetingUrl) continue;
-      const id = "ics_" + (await shortHash(`${e.uid}|${e.start.toISOString()}`));
-      const prev = await store.getMeeting(id);
+      const was = found.get(e);
+      const prev = was ? await store.getMeeting(was.id) : null; // fresh: the bot or you may have just changed it
+      const like = prev ?? again.get(e);
+      const url = e.meetingUrl ?? like?.url;
+      const ahead = e.start.getTime() > to;
+      if (!url || (ahead && !prev)) continue;
+      const id = ids.get(e)!;
       const m = Meeting.parse({
-        ...(prev ?? {}),
+        ...(prev ?? (like && { ...like, joinNowAt: null, note: null })),
         title: e.title,
-        url: e.meetingUrl,
+        url,
         startAt: e.start.toISOString(),
         endAt: e.end.toISOString(),
-        id,
-        platform: detectPlatform(e.meetingUrl),
+        // A moved meeting keeps its id, so the id for this time may be taken by another date of the series.
+        id: prev?.id ?? (stored.some((x) => x.id === id) ? newId("ics") : id),
+        platform: detectPlatform(url),
         status: prev?.status ?? "scheduled",
         createdAt: prev?.createdAt ?? now().toISOString(),
         source: "ics",
-        autoJoin: prev?.autoJoin ?? false, // imported meetings are opt-in
+        ics: { calendars: [...new Set([...(prev?.ics?.calendars ?? []), calId])], uid: e.uid, slot: e.slot },
+        autoJoin: like?.autoJoin ?? false, // imported meetings are opt-in
+        // On, like the "new meeting" screens. Older imports had both off with no way to change it.
+        delivery: like?.ics ? like.delivery : { ...like?.delivery, drive: true, email: true },
       });
       await store.putMeeting(m);
-      out.push(m);
+      if (!ahead && m.status !== "cancelled") out.push(m);
     }
-    const urls = await calendars();
-    if (!urls.includes(icsUrl)) await store.setFlag("ics-url", [...urls, icsUrl].join("\n"));
+
+    // 4. Remove what left the feed. An empty or unreadable feed says nothing about what was cancelled.
+    if (cal.entries)
+      for (const m of left) {
+        if (!ours(m) || Date.parse(m.startAt) > to) continue;
+        if (m.ics ? cal.unreadable.has(m.ics.uid) : !events.some((e) => alike(m, e))) continue;
+        await dropFromCalendar(m.id, calId);
+      }
+
+    await store.setFlag(`ics-info-${calId}`, JSON.stringify({ name: cal.name, checkedAt: t }));
+    const connected = await calendars();
+    if (adding && !connected.includes(icsUrl)) await store.setFlag("ics-url", [...connected, icsUrl].join("\n"));
     return out;
+  }
+
+  /** A calendar no longer has this meeting. Deletes it if it's still to come and in no other calendar. */
+  async function dropFromCalendar(id: string, calId: string) {
+    const m = await store.getMeeting(id);
+    const t = now().getTime();
+    if (!m || (m.status !== "scheduled" && m.status !== "cancelled") || Date.parse(m.startAt) <= t || joinPending(m, t)) return;
+    const calendars = m.ics?.calendars.filter((c) => c !== calId) ?? [];
+    if (m.ics && calendars.length) await store.putMeeting({ ...m, ics: { ...m.ics, calendars } });
+    else await store.deleteMeeting(id);
   }
 
   /** Saved calendar links, one per line. They are secrets: the API never returns them. */
   const calendars = async () => ((await store.getFlag("ics-url")) ?? "").split("\n").filter(Boolean);
+  /** What the last successful read of a calendar told us. Nothing yet for one connected before this was kept. */
+  const calendarInfo = async (id: string) =>
+    JSON.parse((await store.getFlag(`ics-info-${id}`)) ?? "{}") as { name?: string | null; checkedAt?: number };
 
   /**
    * Runs every 5 minutes: meter usage, release idle public IP, enforce budget,
@@ -612,7 +740,7 @@ export function createApp(deps: AppDeps) {
 
     // 3. budget guard (never interrupts a live meeting)
     const meetings = await store.listMeetings();
-    const live = meetings.some((m) => m.status === "live" || m.status === "joining");
+    const live = runningMeetings(meetings, d).length > 0;
     if (s.power === "running" && !live && (await overBudget())) {
       await vm.deallocate();
       log.push("budget reached: deallocating");
@@ -651,7 +779,7 @@ export function createApp(deps: AppDeps) {
     // 5. refresh ICS once an hour
     for (const icsUrl of d.getUTCMinutes() < 5 ? await calendars() : []) {
       try {
-        await importIcs(icsUrl);
+        await importIcs(icsUrl, false);
         log.push("ics refreshed");
       } catch (e) {
         log.push(`ics refresh failed: ${(e as Error).message}`);

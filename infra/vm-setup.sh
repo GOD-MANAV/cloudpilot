@@ -23,6 +23,7 @@ if [ -z "$ADMIN" ] || ! id "$ADMIN" >/dev/null 2>&1; then
 fi
 HOME_DIR=$(getent passwd "$ADMIN" | cut -d: -f6)
 REPO_DIR=/opt/cloudpilot
+WALLPAPER=$REPO_DIR/infra/wallpaper.png
 
 # Our config files (Caddyfile, kasmvnc.yaml) exist before their packages are installed.
 # Without this, the installer stops to ask which copy to keep, and with nobody at the
@@ -67,6 +68,13 @@ if [ -f /etc/caddy/Caddyfile ] && grep -q 'uri /auth/desktop' /etc/caddy/Caddyfi
   echo "Updated the Caddyfile for the live desktop."
 fi
 
+step "Live desktop settings"
+# Machines set up before this change: a smoother picture (used from the desktop's next start).
+if grep -q 'max_frame_rate: 24$' /etc/kasmvnc/kasmvnc.yaml 2>/dev/null; then
+  sed -i 's/max_frame_rate: 24$/max_frame_rate: 60/' /etc/kasmvnc/kasmvnc.yaml
+  echo "Raised the live desktop to 60 frames a second."
+fi
+
 step "Folders and the sandbox user"
 mkdir -p /etc/cloudpilot /data
 chown "$ADMIN:$ADMIN" /data && chmod 700 /data
@@ -100,13 +108,81 @@ cat >"$HOME_DIR/.vnc/xstartup" <<'XS'
 #!/bin/sh
 unset SESSION_MANAGER DBUS_SESSION_BUS_ADDRESS
 pulseaudio --start --exit-idle-time=-1 || true
-xsetroot -solid '#0b1020' 2>/dev/null || true
 exec openbox-session
 XS
 chown "$ADMIN:$ADMIN" "$HOME_DIR/.vnc/xstartup" && chmod 755 "$HOME_DIR/.vnc/xstartup"
 loginctl enable-linger "$ADMIN" || warn "enable-linger failed"
 
+step "Window and terminal look"
+# Big dark title bars: openbox's own settings and its Breeze theme (it has the largest
+# buttons) in our colours. One desktop only, or scrolling on the wallpaper hides every window.
+THEME="$HOME_DIR/.themes/CloudPilot/openbox-3"
+sudo -u "$ADMIN" mkdir -p "$THEME" "$HOME_DIR/.config/openbox"
+cp /usr/share/themes/Breeze-ob/openbox-3/*.xbm "$THEME/" || warn "window buttons not found"
+cat >"$THEME/themerc" <<'TH'
+# Written by infra/vm-setup.sh (rewritten on every run).
+border.width: 1
+padding.width: 10
+padding.height: 3
+window.handle.width: 0
+window.client.padding.width: 0
+window.label.text.justify: left
+window.*.border.color: #344070
+window.*.title.separator.color: #344070
+window.active.title.bg: flat
+window.active.title.bg.color: #263055
+window.inactive.title.bg: flat
+window.inactive.title.bg.color: #121933
+window.*.label.bg: parentrelative
+window.active.button.*.bg: flat
+window.active.button.*.bg.color: #3a4780
+window.active.button.*.hover.bg: flat
+window.active.button.*.hover.bg.color: #6553f5
+window.inactive.button.*.bg: parentrelative
+window.active.label.text.color: #ffffff
+window.inactive.label.text.color: #a3abc4
+window.active.button.*.image.color: #ffffff
+window.inactive.button.*.image.color: #a3abc4
+menu.border.color: #344070
+menu.separator.color: #344070
+menu.title.bg: flat
+menu.title.bg.color: #263055
+menu.title.text.color: #ffffff
+menu.items.bg: flat
+menu.items.bg.color: #121933
+menu.items.text.color: #ffffff
+menu.items.active.bg: flat
+menu.items.active.bg.color: #6553f5
+menu.items.active.text.color: #ffffff
+TH
+sed -e 's|<name>Clearlooks</name>|<name>CloudPilot</name>|' -e 's|<titleLayout>NLIMC<|<titleLayout>LIMC<|' \
+  -e '/<theme>/,/<\/theme>/{s|<name>sans</name>|<name>Noto Sans</name>|;s|<size>[0-9]*</size>|<size>16</size>|}' -e 's|<number>4</number>|<number>1</number>|' \
+  /etc/xdg/openbox/rc.xml >/tmp/cp-rc.xml && mv /tmp/cp-rc.xml "$HOME_DIR/.config/openbox/rc.xml" || warn "window style not applied"
+# xterm reads this file by itself each time it opens.
+cat >"$HOME_DIR/.Xdefaults" <<'XD'
+! Written by infra/vm-setup.sh (rewritten on every run).
+*VT100.faceName: DejaVu Sans Mono
+*VT100.faceSize: 14
+*iconHint: none
+*VT100.geometry: 80x22
+*VT100.internalBorder: 12
+*VT100.background: #0b1020
+*VT100.foreground: #e8ebf7
+*VT100.cursorColor: #2dd4bf
+*VT100.color1: #ff6b81
+*VT100.color4: #7c8cff
+*VT100.color5: #d58cff
+*VT100.color12: #a99dff
+XD
+chown -R "$ADMIN:$ADMIN" "$HOME_DIR/.themes" "$HOME_DIR/.config/openbox" "$HOME_DIR/.Xdefaults"
+# Use it now too; open windows stay as they are.
+if pgrep -u "$ADMIN" -x openbox >/dev/null; then
+  sudo -u "$ADMIN" env DISPLAY=:1 openbox --reconfigure || warn "openbox didn't reload"
+fi
+
 step "Desktop taskbar"
+# Package lists on a machine that has been around for a while point at files that are gone.
+command -v tint2 >/dev/null 2>&1 && command -v xwallpaper >/dev/null 2>&1 || apt-get update || warn "couldn't refresh the package lists"
 # A bar along the bottom: a browser button, a terminal, and the open windows, plus a
 # "CloudPilot VM" label. It sits behind full-size windows, so meeting recordings don't show it.
 command -v tint2 >/dev/null 2>&1 || apt-get install -y tint2 || warn "tint2 install failed"
@@ -121,6 +197,16 @@ Comment=Chrome for your own browsing (meeting sign-ins live in the meeting brows
 Exec=google-chrome-stable --user-data-dir=$HOME_DIR/.config/cloudpilot-browser --no-first-run --no-default-browser-check --password-store=basic
 Icon=google-chrome
 DESK
+cat >"$APPS/cloudpilot-terminal.svg" <<'SVG'
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 48 48"><rect width="48" height="48" rx="12" fill="#6553f5"/><path d="M13 16l9 8-9 8M25 33h11" fill="none" stroke="#fff" stroke-width="4" stroke-linecap="round" stroke-linejoin="round"/></svg>
+SVG
+cat >"$APPS/cloudpilot-terminal.desktop" <<DESK
+[Desktop Entry]
+Type=Application
+Name=Terminal
+Exec=xterm -T Terminal
+Icon=$APPS/cloudpilot-terminal.svg
+DESK
 cat >"$HOME_DIR/.config/tint2/tint2rc" <<RC
 # Written by infra/vm-setup.sh (rewritten on every run).
 rounded = 0
@@ -134,7 +220,7 @@ background_color = #2a3560 100
 border_color = #000000 0
 
 panel_items = LTE
-panel_size = 100% 44
+panel_size = 100% 56
 panel_padding = 8 4 8
 panel_position = bottom center horizontal
 panel_layer = bottom
@@ -142,17 +228,18 @@ strut_policy = none
 panel_background_id = 1
 wm_menu = 1
 
-launcher_padding = 4 4 8
-launcher_icon_size = 32
+launcher_padding = 4 2 12
+launcher_icon_size = 44
 launcher_tooltip = 1
 launcher_item_app = $APPS/cloudpilot-browser.desktop
-launcher_item_app = /usr/share/applications/debian-xterm.desktop
+launcher_item_app = $APPS/cloudpilot-terminal.desktop
 
 taskbar_mode = single_desktop
 task_text = 1
 task_icon = 1
-task_maximum_size = 220 34
-task_padding = 6 2 6
+task_maximum_size = 260 48
+task_padding = 10 8 10
+task_font = Noto Sans 14
 task_font_color = #ffffff 100
 task_background_id = 0
 task_active_background_id = 2
@@ -160,13 +247,21 @@ task_active_background_id = 2
 execp = new
 execp_command = echo "CloudPilot VM"
 execp_interval = 0
+execp_font = Noto Sans Bold 14
 execp_font_color = #9fb0ff 100
 execp_padding = 12 0
 RC
+# Set the background from here, not xstartup: the display resets if its only program exits.
+BACKGROUND="xwallpaper --zoom $WALLPAPER || xsetroot -solid '#0b1020'"
+grep -qxF "$BACKGROUND" "$HOME_DIR/.config/openbox/autostart" 2>/dev/null || echo "$BACKGROUND" >>"$HOME_DIR/.config/openbox/autostart"
 grep -qx 'tint2 &' "$HOME_DIR/.config/openbox/autostart" 2>/dev/null || echo 'tint2 &' >>"$HOME_DIR/.config/openbox/autostart"
 chown -R "$ADMIN:$ADMIN" "$APPS" "$HOME_DIR/.config/tint2" "$HOME_DIR/.config/openbox"
 # Show it now too, without restarting the desktop (that would close a meeting in progress).
-if command -v tint2 >/dev/null 2>&1 && ! pgrep -u "$ADMIN" -x tint2 >/dev/null; then
+# A new or reloaded bar lands in front of open windows, so leave it alone while Chrome is open:
+# it could be a meeting being recorded.
+if pgrep -u "$ADMIN" -x chrome >/dev/null; then
+  echo "Chrome is open: the taskbar changes when the desktop next starts."
+elif command -v tint2 >/dev/null 2>&1 && ! pkill -USR1 -u "$ADMIN" -x tint2; then # USR1: reload settings
   sudo -u "$ADMIN" env DISPLAY=:1 setsid tint2 >/dev/null 2>&1 </dev/null &
 fi
 
@@ -192,6 +287,17 @@ chown -R "$ADMIN:$ADMIN" "$REPO_DIR"
 if [ ! -f "$REPO_DIR/packages/agent/dist/main.js" ]; then
   (cd "$REPO_DIR" && sudo -u "$ADMIN" npm ci --workspace packages/shared --workspace packages/agent --include-workspace-root) || warn "npm ci failed"
   (cd "$REPO_DIR" && sudo -u "$ADMIN" npm run build --workspace packages/shared --workspace packages/agent) || warn "build failed"
+fi
+
+step "Desktop wallpaper"
+command -v xwallpaper >/dev/null 2>&1 || apt-get install -y xwallpaper || warn "xwallpaper install failed (plain background instead)"
+# The code on an older machine may not have the picture yet: fetch just that file.
+if [ ! -f "$WALLPAPER" ]; then
+  (cd "$REPO_DIR" && sudo -u "$ADMIN" git fetch --depth 1 origin && sudo -u "$ADMIN" git checkout FETCH_HEAD -- infra/wallpaper.png) || warn "wallpaper download failed"
+fi
+# Show it now if the desktop is already running; otherwise it appears when the desktop starts.
+if pgrep -u "$ADMIN" -x openbox >/dev/null; then
+  sudo -u "$ADMIN" env DISPLAY=:1 xwallpaper --zoom "$WALLPAPER" || warn "couldn't show the wallpaper"
 fi
 
 step "Starting services"

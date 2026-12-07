@@ -162,6 +162,11 @@ export const Meeting = MeetingInput.extend({
   status: MeetingStatus,
   createdAt: z.string(),
   source: z.enum(["manual", "ics"]).default("manual"),
+  /**
+   * Imported meetings: the connected calendars it is in (ids from GET /calendars) and which event
+   * it is there, so it can follow the event. Null: added by hand, or imported before this was kept.
+   */
+  ics: z.object({ calendars: z.array(z.string()), uid: z.string(), slot: z.string().nullable() }).nullable().default(null),
   /** Set by "Join now": the agent joins immediately regardless of startAt. */
   joinNowAt: z.string().nullable().default(null),
   /** Last error / note from the bot. */

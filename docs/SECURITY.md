@@ -56,6 +56,7 @@ The public IP exists only while the machine runs.
 
 - Tokens are HMAC-SHA256 signed and compared in constant time, and they expire. The revocation list syncs to the VM every 30 seconds.
 - Authentication runs before the request body is read. The default body limit is 2 MB; only authenticated uploads may be larger.
+- The desktop's Downloads folder is open to the owner only. A download link is random, opens one file and works for 10 minutes.
 - Errors never return stack traces or internal messages.
 - The control plane fetches calendar (ICS) links only over `https`, only from public hosts, with no redirects, a 15-second timeout and a 5 MB cap.
 - The website ships a strict Content-Security-Policy, and the app's terminal loads xterm.js with Subresource Integrity hashes.

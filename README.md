@@ -23,7 +23,7 @@
   - sends a tidy summary to **Google Drive** and **email** when the meeting ends
 - 💸 **Built for student credits.** Roughly 140 hours a month on a $100/year Azure for Students budget. It is deallocated when idle, its public IP is deleted while stopped, and there's a budget guard.
 
-> Status: **v0.1, everything is built.** The control plane, VM agent, infra, Android app and website are done and tested locally; first Azure deployment is next. See [docs/DESIGN.md](docs/DESIGN.md).
+> Status: **v0.1, running on Azure.** The control plane, VM agent, infra, Android app and website are all built. See [docs/DESIGN.md](docs/DESIGN.md).
 
 ### Highlights
 - **Android app first** (phone + tablet layouts; side rail on tablets/landscape), website optional and **offline until you publish it**.
@@ -33,6 +33,7 @@
   - waiting-room alerts
   - leaves when the meeting ends, when you're the only one left, or (optional) **when most people have left**
 - **Live view = the real Teams window.** You see the people grid and shared screen, can go full screen with sound, take over with your phone's camera and mic, chat, and raise your hand.
+- **Control the desktop from your phone.** Your screen is a laptop-style trackpad with scroll, zoom, right-click and drag; type, copy and paste, and send files both ways.
 - **Screenshots** at random intervals, on every slide change, or on demand. Notes go to Drive and email.
 - **AI activity monitor.** Watch every command Claude or another AI runs, live, then stop it, pause AI access, or jump into the terminal or desktop.
 

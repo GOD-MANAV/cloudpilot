@@ -1,7 +1,7 @@
 import type { BotState, VmPowerState } from "@cloudpilot/shared";
 import type { ReactNode } from "react";
-import { ActivityIndicator, Pressable, ScrollView, StyleSheet, Text, View, type StyleProp, type TextStyle, type ViewStyle } from "react-native";
-import { SafeAreaView } from "react-native-safe-area-context";
+import { ActivityIndicator, KeyboardAvoidingView, Pressable, ScrollView, StyleSheet, Text, View, type StyleProp, type TextStyle, type ViewStyle } from "react-native";
+import { SafeAreaView, type Edge } from "react-native-safe-area-context";
 import Svg, { Circle, Path, Rect } from "react-native-svg";
 import { useSession } from "./session";
 
@@ -69,6 +69,13 @@ const ICONS: Record<string, ReactNode> = {
       <Path d="M8 21h8M12 17v4" />
     </>
   ),
+  keyboard: (
+    <>
+      <Rect x="2" y="5" width="20" height="14" rx="2" />
+      <Path d="M6 9h.01M10 9h.01M14 9h.01M18 9h.01M6 12h.01M10 12h.01M14 12h.01M18 12h.01M8 15.5h8" />
+    </>
+  ),
+  file: <Path d="M14 2H6a2 2 0 0 0-2 2v16a2 2 0 0 0 2 2h12a2 2 0 0 0 2-2V8zM14 2v6h6M12 18v-6M9 15l3-3 3 3" />,
   terminal: <Path d="m4 17 6-6-6-6M12 19h8" />,
   link: <Path d="M10 13a5 5 0 0 0 7.5.5l3-3a5 5 0 0 0-7-7l-1.8 1.7M14 11a5 5 0 0 0-7.5-.5l-3 3a5 5 0 0 0 7 7l1.7-1.7" />,
   image: (
@@ -118,6 +125,18 @@ export function Screen({ children, scroll = true, padded = true }: { children: R
   return (
     <SafeAreaView edges={["top"]} style={{ flex: 1, backgroundColor: c.bg }}>
       {scroll ? <ScrollView contentContainerStyle={{ flexGrow: 1 }}>{inner}</ScrollView> : inner}
+    </SafeAreaView>
+  );
+}
+
+/** Safe area for screens with inputs. Edge-to-edge Android doesn't shrink the screen for the keyboard, so this does. */
+export function KeyboardSafeArea({ children, edges = ["top"] }: { children: ReactNode; edges?: Edge[] }) {
+  const { c } = useSession();
+  return (
+    <SafeAreaView edges={edges} style={{ flex: 1, backgroundColor: c.bg }}>
+      <KeyboardAvoidingView behavior="padding" style={{ flex: 1 }}>
+        {children}
+      </KeyboardAvoidingView>
     </SafeAreaView>
   );
 }
@@ -179,7 +198,7 @@ export function Btn({
       onPress={onPress}
       style={({ pressed }) => [
         {
-          minHeight: small ? 40 : 48,
+          minHeight: small ? 44 : 48,
           paddingHorizontal: small ? 12 : 18,
           borderRadius: small ? 12 : 14,
           backgroundColor: bg,
@@ -213,7 +232,7 @@ export function Chip({ label, tone = "neutral", dot = true }: { label: string; t
   return (
     <View style={{ flexDirection: "row", alignItems: "center", gap: 6, paddingHorizontal: 11, paddingVertical: 5, borderRadius: 999, backgroundColor: bg, alignSelf: "flex-start" }}>
       {dot && <View style={{ width: 8, height: 8, borderRadius: 4, backgroundColor: d }} />}
-      <Text style={{ fontFamily: F.semi, fontSize: 12.5, color: fg }}>{label}</Text>
+      <Text style={{ fontFamily: F.semi, fontSize: 12.5, color: fg, flexShrink: 1 }}>{label}</Text>
     </View>
   );
 }
@@ -257,9 +276,9 @@ export function Seg<T extends string>({ value, options, onChange, disabled }: { 
             accessibilityState={{ checked: on, disabled: disabled || o.disabled }}
             disabled={disabled || o.disabled}
             onPress={() => onChange(o.v)}
-            style={{ flex: 1, minHeight: 42, borderRadius: 10, alignItems: "center", justifyContent: "center", backgroundColor: on ? c.accent : "transparent", opacity: o.disabled ? 0.45 : 1 }}
+            style={{ flex: 1, minHeight: 44, borderRadius: 10, alignItems: "center", justifyContent: "center", backgroundColor: on ? c.accent : "transparent", opacity: o.disabled ? 0.45 : 1 }}
           >
-            <Text numberOfLines={1} adjustsFontSizeToFit minimumFontScale={0.75} style={{ fontFamily: F.semi, fontSize: 14, color: on ? c.onAccent : c.textSubtle, paddingHorizontal: 4 }}>{o.label}</Text>
+            <Text numberOfLines={1} adjustsFontSizeToFit minimumFontScale={0.65} style={{ fontFamily: F.semi, fontSize: 14, color: on ? c.onAccent : c.textSubtle, paddingHorizontal: 4 }}>{o.label}</Text>
           </Pressable>
         );
       })}

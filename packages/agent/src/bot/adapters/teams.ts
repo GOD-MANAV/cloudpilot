@@ -32,8 +32,7 @@ export const teams: MeetingAdapter = {
     const mic = page.getByRole("switch", { name: /microphone/i }).first();
     if ((await mic.getAttribute("aria-checked").catch(() => null)) === "true") await mic.click().catch(() => undefined);
     const cam = page.getByRole("switch", { name: /camera|video/i }).first();
-    const camOn = (await cam.getAttribute("aria-checked").catch(() => null)) === "true";
-    if (camOn !== ctx.startWithCamera) await cam.click().catch(() => undefined);
+    if ((await cam.getAttribute("aria-checked").catch(() => null)) === "true") await cam.click().catch(() => undefined);
     const join = await firstVisible([btn(page, /^join now$/i), page.locator("#prejoin-join-button")], 30_000);
     if (!join) throw new Error("Teams: Join button not found");
     await sleep(500);

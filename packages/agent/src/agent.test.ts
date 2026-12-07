@@ -1,4 +1,5 @@
-import { mkdtemp, readFile, rm } from "node:fs/promises";
+import { EventEmitter } from "node:events";
+import { mkdir, mkdtemp, readFile, rm, writeFile } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { sha256Hex, signToken, type Meeting } from "@cloudpilot/shared";
@@ -12,12 +13,30 @@ import { directImageUrl, fetchImageFromLink, isPublicAddress } from "./image-lin
 import { ffmpegArgs } from "./bot/recorder.js";
 import { ShotEngine } from "./bot/shots.js";
 import { ControlLink } from "./control.js";
-import { buildMime, localDay, summaryHtml } from "./delivery/email.js";
+import { buildMime, localDayTime, summaryHtml } from "./delivery/email.js";
 import { Delivery, pickHighlights } from "./delivery/pipeline.js";
-import type { Google } from "./delivery/google.js";
+import { Google } from "./delivery/google.js";
 import { IdleWatch } from "./idle.js";
 import { buildServer } from "./server.js";
-import { settingsFile } from "./settings.js";
+import { Settings, settingsFile } from "./settings.js";
+
+// A shell the tests control, so terminals need no real one.
+const shell = vi.hoisted(() => ({ opened: false, out: (_s: string) => undefined as void, typed: [] as string[] }));
+vi.mock("node-pty", () => ({
+  spawn: () => ({
+    onData: (f: (s: string) => void) => void Object.assign(shell, { out: f, opened: true }),
+    onExit: () => undefined,
+    write: (s: string) => void shell.typed.push(s),
+    resize: () => undefined,
+    kill: () => undefined,
+  }),
+}));
+// Set to a stand-in process to run AI commands without a real shell.
+const aiProcess = vi.hoisted(() => ({ current: null as unknown }));
+vi.mock("./sandbox.js", async (original) => {
+  const real = await original<typeof import("./sandbox.js")>();
+  return { ...real, spawnAs: (...a: Parameters<typeof real.spawnAs>) => aiProcess.current ?? real.spawnAs(...a) };
+});
 
 const solid = (r: number, g: number, b: number) =>
   sharp({ create: { width: 320, height: 200, channels: 3, background: { r, g, b } } }).jpeg().toBuffer();
@@ -60,17 +79,19 @@ describe("platform URLs", () => {
 
 describe("delivery keeps your files until Drive has all of them", () => {
   it("never deletes local files after a partial upload, and a retry fills the same folder", async () => {
-    const { mkdir, writeFile, access } = await import("node:fs/promises");
+    const { access } = await import("node:fs/promises");
     const dir = join(await mkdtemp(join(tmpdir(), "cp-del-")), "mtg_1");
     await mkdir(dir, { recursive: true });
     await writeFile(join(dir, "a.jpg"), "a");
     await writeFile(join(dir, "b.jpg"), "b");
     let failB = true;
+    let folderThere = true;
     const uploads: string[] = [];
     const folders: string[] = [];
     const google = {
       status: async () => ({ connected: true, email: "me@example.com", redirectUri: "" }),
       rootFolder: async () => "root",
+      exists: async () => folderThere,
       createFolder: async (name: string) => (folders.push(name), { id: "f1", webViewLink: "https://drive/f1" }),
       upload: async (p: string) => {
         if (failB && p.endsWith("b.jpg")) throw new Error("network");
@@ -92,7 +113,7 @@ describe("delivery keeps your files until Drive has all of them", () => {
     const first = await d.deliver(finished);
     expect(first.errors.join()).toMatch(/1 of 2 files/);
     await expect(access(dir)).resolves.toBeUndefined(); // still on the machine
-    expect(folders).toEqual(["2026-11-16 · Ops"]); // the owner's date, not UTC's
+    expect(folders).toEqual(["2026-11-16 02-15 · Ops"]); // the owner's date, not UTC's
 
     failB = false;
     const second = await d.deliver(finished);
@@ -100,12 +121,48 @@ describe("delivery keeps your files until Drive has all of them", () => {
     expect(folders).toHaveLength(1); // same folder reused
     expect(uploads).toEqual(["a.jpg", "b.jpg"]); // a.jpg not uploaded twice
     await expect(access(dir)).rejects.toThrow(); // only now removed (keepOnVm: false)
+
+    // Sent before, but you deleted the folder in Drive since: everything goes up again, into a new folder.
+    await mkdir(dir, { recursive: true });
+    await writeFile(join(dir, "delivery.json"), JSON.stringify({ ...second, uploaded: ["a.jpg", "b.jpg"] }));
+    folderThere = false;
+    uploads.length = 0;
+    await d.deliver(finished);
+    expect(folders).toHaveLength(2);
+    expect(uploads).toEqual(["a.jpg", "b.jpg"]);
   });
 
-  it("formats days in the owner's time zone, UTC when unknown", () => {
-    expect(localDay("2026-11-15T20:45:00Z", "Asia/Kolkata")).toBe("2026-11-16");
-    expect(localDay("2026-11-15T20:45:00Z", undefined)).toBe("2026-11-15");
-    expect(localDay("2026-11-15T20:45:00Z", "Not/AZone")).toBe("2026-11-15");
+  it("formats day and time in the owner's time zone, UTC when unknown", () => {
+    expect(localDayTime("2026-11-15T20:45:00Z", "Asia/Kolkata")).toBe("2026-11-16 02-15");
+    expect(localDayTime("2026-11-15T18:30:00Z", "Asia/Kolkata")).toBe("2026-11-16 00-00"); // midnight, not 24-00
+    expect(localDayTime("2026-11-15T20:45:00Z", undefined)).toBe("2026-11-15 20-45");
+    expect(localDayTime("2026-11-15T20:45:00Z", "Not/AZone")).toBe("2026-11-15 20-45");
+  });
+
+  it("makes the main Drive folder again only when Drive says it's gone", async () => {
+    const data = await mkdtemp(join(tmpdir(), "cp-google-"));
+    await mkdir(join(data, "secrets"));
+    const save = (rootFolderId: string) =>
+      writeFile(join(data, "secrets", "google.json"), JSON.stringify({ refreshToken: "r", email: null, rootFolderId }));
+    let lookup = 404;
+    let made = 0;
+    vi.stubGlobal("fetch", async (url: string) => {
+      if (url.includes("/token")) return Response.json({ access_token: "t", expires_in: 3600 });
+      if (url.includes("/files/")) return Response.json({}, { status: url.includes("/files/new1?") ? 200 : lookup });
+      return Response.json({ id: `new${++made}`, webViewLink: "x" });
+    });
+    try {
+      const g = new Google(data, "box", async () => ({ clientId: "c", clientSecret: "s" }));
+      await save("gone");
+      expect(await g.rootFolder()).toBe("new1");
+      expect(await g.rootFolder()).toBe("new1"); // remembered
+      await save("old");
+      lookup = 500;
+      await expect(g.rootFolder()).rejects.toThrow(/500/); // a hiccup must not make a second folder
+      expect(made).toBe(1);
+    } finally {
+      vi.unstubAllGlobals();
+    }
   });
 });
 
@@ -254,6 +311,22 @@ describe("IdleWatch keep-on", () => {
 });
 
 describe("IdleWatch", () => {
+  it("counts a moving desktop mouse as use, not one that lies still", async () => {
+    const w = new IdleWatch(20, async () => undefined, async () => 0);
+    let at = "x:1 y:1";
+    w.pointer = async () => at;
+    const t0 = Date.now();
+    expect(await w.check(t0 + 10 * 60_000)).toBe(false);
+    at = "x:9 y:9";
+    expect(await w.check(t0 + 19 * 60_000)).toBe(false);
+    expect(await w.check(t0 + 38 * 60_000)).toBe(false); // 19 min since it moved
+    w.pointer = async () => Promise.reject(new Error("no desktop"));
+    expect(await w.check(t0 + 40 * 60_000)).toBe(true);
+  });
+  it("sees a meeting that starts while it is checking", async () => {
+    const w = new IdleWatch(20, async () => undefined, async () => (w.hold("meeting"), 0));
+    expect(await w.check(Date.now() + 60 * 60_000)).toBe(false);
+  });
   it("deallocates only after the idle window, never while held", async () => {
     let fired = 0;
     const w = new IdleWatch(20, async () => void fired++, async () => 0);
@@ -324,14 +397,16 @@ describe("HTTP server", async () => {
   const idle = new IdleWatch(20, async () => undefined, async () => 0);
   const { ActivityLog } = await import("./activity.js");
   const activity = new ActivityLog();
-  const fillEmptyDesktop = vi.fn(async () => undefined);
+  const bot = Object.assign(new EventEmitter(), { state: { phase: "idle", meetingId: null as string | null }, busy: false, endLive: async () => undefined });
+  const control = new ControlLink(cfg);
+  const deliver = vi.fn(async (_f: { meeting: Meeting }) => ({ holds: idle.status().holds }));
   const app = await buildServer({
     cfg,
-    control: new ControlLink(cfg),
-    bot: { state: { phase: "idle" }, on() {}, off() {}, fillEmptyDesktop } as never,
+    control,
+    bot: bot as never,
     idle,
     google: { status: async () => ({ connected: false, email: null, redirectUri: "" }) } as never,
-    delivery: {} as never,
+    delivery: { deliver } as never,
     settings: settingsFile(home),
     activity,
     accounts: { list: async () => [], check: async () => ({}), signIn: async () => undefined, signOut: async () => undefined } as never,
@@ -374,6 +449,32 @@ describe("HTTP server", async () => {
     expect(list.map((e) => e.name)).toEqual(["hello.txt"]);
   });
 
+  it("sends files to the desktop's Downloads folder and back, for the owner only", async () => {
+    const headers = { ...auth(DEVICE), "content-type": "application/octet-stream" };
+    const put = (name: string, payload: Buffer, h: object = headers) => app.inject({ method: "PUT", url: `/downloads?name=${encodeURIComponent(name)}`, headers: h, payload });
+    const viewer = await signToken(KEY, { id: "f", expiresAt: 4e9, scopes: ["files", "view"] });
+    expect((await put("a.txt", Buffer.from("x"), { ...headers, ...auth(viewer) })).statusCode).toBe(403);
+    // Bigger than the normal limit, and a name that tries to leave the folder.
+    expect((await put("../../नोट्स.pdf", Buffer.alloc(3 * 1024 * 1024, 7))).json()).toEqual({ name: "_.._नोट्स.pdf" });
+    expect((await put("a.txt", Buffer.from("one"))).json()).toEqual({ name: "a.txt" });
+    expect((await put("a.txt", Buffer.from("two"))).json()).toEqual({ name: "a (1).txt" });
+    expect((await put("empty.txt", Buffer.alloc(0))).statusCode).toBe(200);
+    const names = async () => ((await app.inject({ url: "/downloads", headers: auth(DEVICE) })).json() as { name: string }[]).map((f) => f.name).sort();
+    expect(await names()).toEqual(["_.._नोट्स.pdf", "a (1).txt", "a.txt", "empty.txt"].sort());
+
+    const link = (name: string) => app.inject({ method: "POST", url: "/downloads/link", headers: auth(DEVICE), payload: { name } });
+    expect((await link("../settings.json")).statusCode).toBe(404);
+    const got = await app.inject({ url: new URL((await link("_.._नोट्स.pdf")).json().url).pathname });
+    expect(got.rawPayload.length).toBe(3 * 1024 * 1024);
+    expect(got.headers["content-disposition"]).toMatch(/^attachment; filename\*=UTF-8''_\.\._%E0/);
+    expect((await app.inject({ url: "/downloads/get/guess" })).statusCode).toBe(404);
+
+    const del = (name: string) => app.inject({ method: "DELETE", url: `/downloads?name=${encodeURIComponent(name)}`, headers: auth(DEVICE) });
+    expect((await del("../settings.json")).statusCode).toBe(404);
+    expect((await del("a.txt")).statusCode).toBe(200);
+    expect(await names()).not.toContain("a.txt");
+  });
+
   it("redacts secrets in settings and preserves them on round-trip", async () => {
     await app.inject({ method: "PUT", url: "/settings", headers: auth(DEVICE), payload: { smtp: { host: "smtp.gmail.com", user: "u", pass: "secret" } } });
     const got = (await app.inject({ url: "/settings", headers: auth(DEVICE) })).json();
@@ -383,8 +484,104 @@ describe("HTTP server", async () => {
     expect(raw.smtp.pass).toBe("secret");
   });
 
+  it("saving one setting leaves the others alone", async () => {
+    const put = (payload: object) => app.inject({ method: "PUT", url: "/settings", headers: auth(DEVICE), payload });
+    await put({ keepOnIdleMinutes: 0, ntfy: { enabled: true, server: "https://ntfy.sh", topic: "my-topic" } });
+    await put({ emailTo: "me@example.com" });
+    const got = (await app.inject({ url: "/settings", headers: auth(DEVICE) })).json();
+    expect(got).toMatchObject({ keepOnIdleMinutes: 0, emailTo: "me@example.com", ntfy: { topic: "my-topic" } });
+  });
+
+  /** Minutes the machine counts as idle after `fn`, having been idle for 10 before it. */
+  const idleAfter = async (fn: () => unknown) => {
+    vi.useFakeTimers({ toFake: ["Date"] });
+    try {
+      idle.touch();
+      vi.setSystemTime(Date.now() + 10 * 60_000);
+      await fn();
+      return idle.status().idleMinutes;
+    } finally {
+      vi.useRealTimers();
+      idle.touch();
+    }
+  };
+  const settle = () => new Promise((r) => setTimeout(r, 20));
+
+  it("looking doesn't keep the machine on, doing does", async () => {
+    const get = (url: string, headers = auth(DEVICE)) => idleAfter(() => app.inject({ url, headers }));
+    for (const url of ["/status", "/bot/state", "/activity", "/settings", "/meetings/recent", "/meetings/m/files/a.jpg"]) expect(await get(url), url).toBe(10);
+    expect(await get("/meetings/m/files/recording.mp4")).toBe(0);
+    expect(await idleAfter(() => app.inject({ method: "POST", url: "/active", headers: auth(DEVICE) }))).toBe(0);
+    expect(await idleAfter(() => app.inject({ method: "POST", url: "/active" }))).toBe(10); // no token
+    const mcp = (method: string) =>
+      idleAfter(() =>
+        app.inject({ method: "POST", url: "/mcp", headers: { ...auth(DEVICE), accept: "application/json, text/event-stream" }, payload: { jsonrpc: "2.0", id: 1, method } }),
+      );
+    expect(await mcp("tools/list")).toBe(0);
+    expect(await mcp("ping")).toBe(10);
+  });
+
+  it("an open terminal doesn't keep the machine on; typing does, and output for 2 hours after it", async () => {
+    const ws = await app.injectWS(`/terminal?token=${DEVICE}`);
+    await vi.waitFor(() => expect(shell.opened).toBe(true));
+    expect(idle.status().holds).toEqual({});
+    expect(await idleAfter(() => (ws.send(JSON.stringify({ t: "r", c: 80, r: 24 })), settle()))).toBe(10); // resizing isn't typing
+    expect(await idleAfter(() => (ws.send(JSON.stringify({ t: "i", d: "ls" })), settle()))).toBe(0);
+    expect(shell.typed).toEqual(["ls"]);
+    expect(await idleAfter(() => shell.out("building…"))).toBe(0);
+    vi.useFakeTimers({ toFake: ["Date"] });
+    try {
+      vi.setSystemTime(Date.now() + 119 * 60_000);
+      shell.out("top");
+      expect(idle.status().idleMinutes).toBe(0);
+      vi.setSystemTime(Date.now() + 60 * 60_000);
+      shell.out("top");
+      expect(idle.status().idleMinutes).toBe(60);
+    } finally {
+      vi.useRealTimers();
+      ws.terminate();
+    }
+  });
+
+  it("ends a live takeover with the meeting, and never holds the machine on itself", async () => {
+    bot.busy = true;
+    const ws = await app.injectWS(`/live?token=${DEVICE}`);
+    await vi.waitFor(() => expect(bot.listenerCount("state")).toBe(1));
+    expect(idle.status().holds).toEqual({});
+    const closed = new Promise((r) => ws.once("close", r));
+    bot.emit("state", bot.state);
+    expect(ws.readyState).toBe(1);
+    bot.busy = false;
+    bot.emit("state", bot.state);
+    expect(await closed).toBe(1000);
+  });
+
+  it("sends a finished meeting again with its own delivery choices while its files exist", async () => {
+    const again = (id: string) => app.inject({ method: "POST", url: `/meetings/${id}/deliver`, headers: auth(DEVICE) });
+    const m = { id: "mtg_old", title: "Old", delivery: { drive: true, email: false } };
+    expect((await again("mtg_old")).statusCode).toBe(404); // no files
+    await mkdir(join(home, "meetings", "mtg_old"), { recursive: true });
+    expect((await again("mtg_old")).json().error).toMatch(/deleted/); // files from before meeting.json, and not in the schedule
+    await writeFile(join(home, "meetings", "mtg_old", "meeting.json"), JSON.stringify(m));
+    const r = await again("mtg_old");
+    expect(r.statusCode).toBe(200);
+    expect(r.json().holds).toEqual({ delivery: 1 }); // a long upload can't be cut off by the idle stop
+    expect(idle.status().holds).toEqual({});
+    expect(deliver.mock.lastCall![0].meeting).toEqual(m);
+    // The control plane still knows it: its current choices win over the copy.
+    const find = vi.spyOn(control, "findMeeting").mockResolvedValueOnce({ ...m, delivery: { drive: false, email: true } } as never);
+    await again("mtg_old");
+    expect(deliver.mock.lastCall![0].meeting.delivery).toEqual({ drive: false, email: true });
+    find.mockRestore();
+    Object.assign(bot, { busy: true, state: { phase: "in-meeting", meetingId: "mtg_old" } });
+    expect((await again("mtg_old")).statusCode).toBe(409);
+    Object.assign(bot, { busy: false, state: { phase: "idle", meetingId: null } });
+  });
+
   it("speaks MCP and lists tools for an mcp-scoped token (header or path)", async () => {
-    const t = await signToken(KEY, { id: "ai", expiresAt: 4e9, scopes: ["mcp"] });
+    // Several permissions, as "Share URL" makes them: longer than Fastify's default 100-character limit.
+    const t = await signToken(KEY, { id: "a1b2c3d4e5f6", expiresAt: 4e9, scopes: ["machine", "meetings", "view", "terminal", "files", "mcp"] });
+    expect(t.length).toBeGreaterThan(100);
     const body = { jsonrpc: "2.0", id: 1, method: "tools/list", params: {} };
     const headers = { "content-type": "application/json", accept: "application/json, text/event-stream" };
     expect((await app.inject({ method: "POST", url: "/mcp", headers, payload: body })).statusCode).toBe(401);
@@ -408,12 +605,12 @@ describe("HTTP server", async () => {
     const r = await app.inject({ url: path });
     expect(r.statusCode).toBe(302);
     expect((await app.inject({ url: path })).statusCode).toBe(401); // single use
-    expect(fillEmptyDesktop).toHaveBeenCalledTimes(1);
     expect(r.headers.location).toBe("https://box.example.com:8443/?resize=scale");
     const c = String(r.headers["set-cookie"]).split(";")[0]!;
     expect(c).not.toContain(DEVICE.slice(0, 20));
     expect((await app.inject({ url: "/auth/desktop", headers: { cookie: "cp_desktop=forged" } })).statusCode).toBe(401);
     expect((await app.inject({ url: "/auth/desktop", headers: { cookie: c } })).statusCode).toBe(200);
+    expect(await idleAfter(() => app.inject({ url: "/auth/desktop", headers: { cookie: c } }))).toBe(0);
     expect((await app.inject({ url: "/auth/desktop" })).statusCode).toBe(401);
   });
 });
@@ -484,41 +681,174 @@ describe("meeting accounts", async () => {
   });
 });
 
-describe("opening the live desktop", () => {
-  const setup = async (over: Record<string, unknown>) => {
-    const { BotRunner } = await import("./bot/runner.js");
-    const goto = vi.fn(async () => undefined);
-    const bot = new BotRunner({ display: ":9" } as never, {} as never, (async () => ({})) as never);
-    const launch = vi.fn(async () => ({ pages: () => [{ url: () => "about:blank", goto }] }));
-    Object.assign(bot, { x11: { hasWindow: async () => false }, launch, ...over });
-    return { bot, goto, launch };
-  };
-  it("opens one browser on an empty desktop, even when asked twice at once", async () => {
-    const { bot, goto, launch } = await setup({});
-    await Promise.all([bot.fillEmptyDesktop(), bot.browser(), bot.browser()]);
-    expect(launch).toHaveBeenCalledTimes(1);
-    expect(goto).toHaveBeenCalledWith("https://www.google.com/");
-  });
-  it("leaves open windows and meetings alone", async () => {
-    for (const over of [{ x11: { hasWindow: async () => true } }, { state: { phase: "in-meeting" } }]) {
-      const { bot, launch } = await setup(over);
-      await bot.fillEmptyDesktop();
-      expect(launch).not.toHaveBeenCalled();
+describe("AI commands and the idle stop", () => {
+  it("holds the machine on while a command runs, at most for the command's own time limit", async () => {
+    const { buildMcpServer } = await import("./mcp.js");
+    const { Client } = await import("@modelcontextprotocol/sdk/client/index.js");
+    const { InMemoryTransport } = await import("@modelcontextprotocol/sdk/inMemory.js");
+    const w = new IdleWatch(20, async () => undefined, async () => 0);
+    const start = async () => {
+      const proc = Object.assign(new EventEmitter(), { stdout: new EventEmitter(), stderr: new EventEmitter(), stdin: { end: () => undefined }, kill: () => true });
+      aiProcess.current = proc;
+      const server = buildMcpServer({ sandbox: { user: "", home: dir }, fqdn: "x", onActivity: () => w.touch(), hold: () => w.hold("ai-command") });
+      const [a, b] = InMemoryTransport.createLinkedPair();
+      const client = new Client({ name: "t", version: "1" });
+      await Promise.all([server.connect(a), client.connect(b)]);
+      const call = client.callTool({ name: "run_command", arguments: { command: "make", timeout_seconds: 1500 } }).catch(() => undefined);
+      await vi.waitFor(() => expect(w.status().holds).toEqual({ "ai-command": 1 }));
+      return { proc, call };
+    };
+    try {
+      const quiet = await start();
+      expect(await w.check(Date.now() + 21 * 60_000)).toBe(false); // silent for 21 minutes, still working
+      quiet.proc.emit("close", 0);
+      await quiet.call;
+      expect(w.status().holds).toEqual({});
+      vi.useFakeTimers({ toFake: ["setTimeout", "clearTimeout"] });
+      await start(); // leaves a background process behind, so it never reports "close"
+      await vi.advanceTimersByTimeAsync(1500_000);
+      expect(w.status().holds).toEqual({ "ai-command": 1 });
+      await vi.advanceTimersByTimeAsync(16_000);
+      expect(w.status().holds).toEqual({});
+    } finally {
+      vi.useRealTimers();
+      aiProcess.current = null;
     }
   });
 });
 
-describe("phone trackpad", () => {
-  it("turns trackpad messages into xdotool commands and rejects junk", async () => {
-    const { Pointer, pointerArgs } = await import("./bot/x11.js");
-    const args = (m: unknown) => pointerArgs(Pointer.parse(m));
-    expect(args({ t: "move", x: 10.4, y: 20.6 })).toEqual(["mousemove", "10", "21"]);
-    expect(args({ t: "click", b: 3 })).toEqual(["click", "--repeat", "1", "--delay", "80", "3"]);
-    expect(args({ t: "down", b: 1 })).toEqual(["mousedown", "1"]);
-    expect(args({ t: "scroll", dy: -2 })).toEqual(["click", "--repeat", "2", "4"]);
-    expect(args({ t: "scroll", dx: 1, dy: 3 })).toEqual(["click", "--repeat", "3", "5", "click", "--repeat", "1", "7"]);
-    expect(Pointer.safeParse({ t: "click", b: 9 }).success).toBe(false);
-    expect(Pointer.safeParse({ t: "key", k: "rm -rf" }).success).toBe(false);
-    expect(Pointer.safeParse({ t: "move", x: -1, y: 0 }).success).toBe(false);
+describe("the bot's Chrome", () => {
+  it("is launched once, even when asked twice at once", async () => {
+    const { BotRunner } = await import("./bot/runner.js");
+    const bot = new BotRunner({ display: ":9" } as never, {} as never, (async () => ({})) as never);
+    const launch = vi.fn(async () => ({}));
+    Object.assign(bot, { launch });
+    await Promise.all([bot.browser(), bot.browser()]);
+    expect(launch).toHaveBeenCalledTimes(1);
+  });
+});
+
+describe("meeting photo", async () => {
+  const { BotRunner } = await import("./bot/runner.js");
+  const setup = async (o: { photo?: boolean; camera?: boolean | null; stuck?: boolean; presence?: string } = {}) => {
+    const file = join(dir, "presence.png");
+    await writeFile(file, "png");
+    const site = { camera: o.camera === undefined ? false : o.camera, mic: false, toggles: 0, shown: [] as unknown[] };
+    const bot = new BotRunner({ display: ":9", dataDir: dir } as never, {} as never, async () => Settings.parse({ staticImageFile: o.photo === false ? undefined : file }));
+    Object.assign(bot, {
+      state: { ...bot.state, phase: "in-meeting", meetingId: "m" },
+      meeting: { id: "m", presence: o.presence ?? "camera-off" },
+      page: { bringToFront: async () => undefined, mouse: { move: async () => undefined }, evaluate: async (_f: unknown, arg: unknown) => void site.shown.push(arg) },
+      adapter: {
+        isCameraOn: async () => site.camera,
+        isMicOn: async () => site.mic,
+        // The site's button changes a moment after the key press.
+        toggleCamera: async () => {
+          site.toggles++;
+          if (!o.stuck) setTimeout(() => (site.camera = !site.camera), 50);
+        },
+        toggleMic: async () => void (site.mic = !site.mic),
+      },
+    });
+    return { bot, site };
+  };
+  const photo = { type: "camera", mode: "static-image" } as const;
+
+  it("switching to Photo mid-meeting loads the picture and turns the camera on once", async () => {
+    const { bot, site } = await setup();
+    await Promise.all([bot.command(photo), bot.command(photo)]); // an impatient double tap
+    expect(site.shown[0]).toEqual([`data:image/png;base64,${Buffer.from("png").toString("base64")}`]);
+    expect(site).toMatchObject({ camera: true, toggles: 1 });
+    expect(bot.state.camera).toBe("static-image");
+  });
+
+  it("never turns off a camera that is already on", async () => {
+    const { bot, site } = await setup({ camera: true });
+    await bot.command(photo);
+    expect(site).toMatchObject({ camera: true, toggles: 0 });
+  });
+
+  it("says why when there is no photo or the camera won't turn on, and doesn't claim it is showing", async () => {
+    const none = await setup({ photo: false });
+    await expect(none.bot.command(photo)).rejects.toMatchObject({ statusCode: 409, message: expect.stringMatching(/No photo saved/) });
+    expect(none.site.toggles).toBe(0);
+    const stuck = await setup({ stuck: true });
+    await expect(stuck.bot.command(photo)).rejects.toThrow(/didn't turn on/);
+    expect(stuck.site.toggles).toBe(1);
+    expect([none.bot.state.camera, stuck.bot.state.camera]).toEqual(["off", "off"]);
+  }, 15_000);
+
+  it("goes back to the photo when going live ends, also when told twice", async () => {
+    const { bot, site } = await setup({ camera: true, presence: "static-image" });
+    site.mic = true;
+    await Promise.all([bot.endLive(), bot.endLive()]);
+    expect(site).toMatchObject({ camera: true, mic: false, toggles: 0 });
+    expect(bot.state).toMatchObject({ camera: "static-image", mic: "muted" });
+  });
+
+  it("shows the photo on reaching the meeting, and keeps the meeting's details with its files", async () => {
+    const { bot, site } = await setup();
+    const page = { ...(bot as unknown as { page: object }).page, goto: async () => undefined, isClosed: () => false, close: async () => undefined };
+    const adapter = { ...(bot as unknown as { adapter: object }).adapter, name: "X", joinUrl: (u: string) => u, join: async () => undefined, where: async () => "in-meeting", participants: async () => null, leave: async () => undefined };
+    const { meet } = await import("./bot/adapters/meet.js");
+    const real = { ...meet };
+    Object.assign(meet, adapter);
+    Object.assign(bot, { state: { ...bot.state, phase: "idle" }, idle: new IdleWatch(20), browser: async () => ({ newPage: async () => page }) });
+    const m = { id: "photo_1", title: "T", url: "https://meet.google.com/x", platform: "meet", presence: "static-image", record: false, screenshots: { enabled: false }, leaveWhenAloneMinutes: 0, overrunMinutes: 0, endAt: "2099-01-01T00:00:00Z", joinNowAt: null };
+    try {
+      const done = bot.join({ ...m, joinAs: "profile" } as never);
+      await vi.waitFor(() => expect(bot.state.camera).toBe("static-image"), 8000);
+      expect(site).toMatchObject({ camera: true, toggles: 1 });
+      expect(JSON.parse(await readFile(join(dir, "meetings", "photo_1", "meeting.json"), "utf8"))).toMatchObject(m);
+      await bot.command({ type: "leave" });
+      await done;
+    } finally {
+      Object.assign(meet, real);
+    }
+  }, 20_000);
+});
+
+describe("stopping the machine during or after a meeting", async () => {
+  const { saveBeforeExit } = await import("./shutdown.js");
+  /** A control plane that answers slowly, the first update slowest. */
+  const slowControl = () => {
+    const control = new ControlLink({} as never);
+    const saved: string[] = [];
+    let wait = 60;
+    Object.assign(control, {
+      call: async (_p: string, init: { body: string }) => {
+        const ms = wait;
+        wait = 5;
+        await new Promise((r) => setTimeout(r, ms));
+        saved.push((JSON.parse(init.body) as { status: string }).status);
+      },
+    });
+    return { control, saved };
+  };
+  const fakeBot = (over: object) => Object.assign(new EventEmitter(), { busy: true, state: { meetingId: "m", phase: "in-meeting" }, ...over }) as never;
+
+  it("waits for the last status, which always arrives last", async () => {
+    const { control, saved } = slowControl();
+    void control.patchMeeting("m", { status: "live" });
+    void control.patchMeeting("m", { status: "done" }); // the meeting has just ended
+    await saveBeforeExit(fakeBot({ busy: false }), control);
+    expect(saved).toEqual(["live", "done"]);
+  });
+
+  it("leaves a running meeting first", async () => {
+    const { control, saved } = slowControl();
+    const bot = new EventEmitter();
+    bot.on("finished", () => void control.patchMeeting("m", { status: "done" }));
+    Object.assign(bot, { busy: true, state: { meetingId: "m", phase: "in-meeting" }, command: async () => void setTimeout(() => bot.emit("finished"), 30) });
+    await saveBeforeExit(bot as never, control);
+    expect(saved).toEqual(["done"]);
+  });
+
+  it("saves the status itself when leaving takes too long, and never hangs", async () => {
+    const { control, saved } = slowControl();
+    await saveBeforeExit(fakeBot({ command: async () => undefined }), control, 20, 500);
+    expect(saved).toEqual(["done"]);
+    const dead = { patchMeeting: async () => undefined, updatesSent: () => new Promise<void>(() => undefined) };
+    await saveBeforeExit(fakeBot({ command: async () => undefined }), dead, 20, 20);
   });
 });

@@ -5,6 +5,8 @@ import { Icon, fmtDay, fmtTime } from "../ui";
 
 const local = (d: Date) => new Date(d.getTime() - d.getTimezoneOffset() * 60_000).toISOString().slice(0, 16);
 
+const calendarKind = (host: string) => (/google/.test(host) ? "Google Calendar" : /outlook|office/.test(host) ? "Outlook / Teams" : host);
+
 function AddMeeting({ onDone }: { onDone: () => void }) {
   const { client } = useApi();
   const { busy, run } = useAction();
@@ -217,10 +219,10 @@ export function Meetings({ go }: { go: (r: string) => void }) {
       >
         <h2>Import from your calendar</h2>
         <span className="sub">
-          Paste a calendar's private link once; you can add several, Google and Outlook/Teams together. CloudPilot checks them every hour and brings in the next 14 days, including daily and weekly repeats. Imported meetings start with auto-join off.
+          Paste a calendar's private link once; you can add several, Google and Outlook/Teams together. CloudPilot checks them every hour and brings in the next 14 days, including daily and weekly repeats. Imported meetings start with auto-join off. Removing a calendar also removes its upcoming meetings.
         </span>
         <span className="sub">• Google Calendar (on a computer): calendar.google.com → ⚙ Settings → click your calendar on the left → “Integrate calendar” → copy “Secret address in iCal format”.</span>
-        <span className="sub">• Outlook / Teams: Settings → Calendar → Shared calendars → Publish a calendar → copy the ICS link.</span>
+        <span className="sub">• Outlook / Teams: Settings → Calendar → Shared calendars → Publish a calendar → choose “Can view all details” (with less, the meeting links are missing) → Publish → copy the ICS link.</span>
         <div style={{ display: "flex", gap: 10, flexWrap: "wrap" }}>
           <input required type="url" style={{ flex: "1 1 320px" }} value={ics} onChange={(e) => setIcs(e.target.value)} placeholder="https://calendar.google.com/calendar/ical/…/basic.ics" />
           <button className="btn btn-secondary" disabled={busy}>
@@ -231,10 +233,10 @@ export function Meetings({ go }: { go: (r: string) => void }) {
         {cals.data?.map((k) => (
           <div key={k.id} style={{ display: "flex", gap: 12, alignItems: "center", borderTop: "1px solid var(--surface2)", paddingTop: 10 }}>
             <div style={{ flex: 1, minWidth: 0 }}>
-              <div style={{ fontWeight: 600 }}>{/google/.test(k.host) ? "Google Calendar" : /outlook|office/.test(k.host) ? "Outlook / Teams" : k.host}</div>
-              <span className="sub">Checked every hour</span>
+              <div style={{ fontWeight: 600 }}>{k.name ?? calendarKind(k.host)}</div>
+              <span className="sub">{k.name ? `${calendarKind(k.host)} · checked every hour` : "Checked every hour"}</span>
             </div>
-            <button type="button" className="btn btn-danger btn-sm" disabled={busy} onClick={() => run(async () => (await client!.removeCalendar(k.id), cals.reload()), "Removed")}>
+            <button type="button" className="btn btn-danger btn-sm" disabled={busy} onClick={() => run(async () => (await client!.removeCalendar(k.id), cals.reload(), list.reload()), "Removed")}>
               Remove
             </button>
           </div>

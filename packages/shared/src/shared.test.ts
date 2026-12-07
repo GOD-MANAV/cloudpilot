@@ -1,12 +1,17 @@
 import { describe, expect, it } from "vitest";
+import { z } from "zod";
 import {
+  ControlSettings,
+  Meeting,
   MeetingInput,
   affordableHoursPerMonth,
   dHashFromGray9x8,
   detectPlatform,
   extractMeetingUrl,
   hammingHex,
+  parseCalendar,
   parseIcs,
+  parsePatch,
   randomDelayMs,
 } from "./index.js";
 
@@ -110,6 +115,21 @@ describe("parseIcs", () => {
     expect(parseIcs(t, week).find((e) => e.start.toISOString().startsWith("2026-12-07"))).toMatchObject({ meetingUrl: "https://zoom.us/j/1234", end: new Date("2026-12-07T05:30:00Z") });
   });
 
+  it("expands monthly and yearly meetings", () => {
+    const on = (start: string, rule: string) => starts(cal("BEGIN:VEVENT", "UID:m", `DTSTART:${start}T090000Z`, `RRULE:${rule}`, "END:VEVENT")).map((s) => s.slice(0, 10));
+    expect(on("20260115", "FREQ=MONTHLY")).toEqual(["2026-12-15"]);
+    expect(on("20260131", "FREQ=MONTHLY")).toEqual([]);
+    expect(on("20260108", "FREQ=MONTHLY;BYDAY=2TU")).toEqual(["2026-12-08"]); // Google
+    expect(on("20260113", "FREQ=MONTHLY;BYDAY=TU;BYSETPOS=2")).toEqual(["2026-12-08"]); // Outlook
+    expect(on("20260115", "FREQ=MONTHLY;BYMONTHDAY=-15")).toEqual(["2026-12-17"]);
+    expect(on("20261115", "FREQ=MONTHLY;INTERVAL=2")).toEqual([]);
+    expect(on("20261015", "FREQ=MONTHLY;COUNT=2")).toEqual([]);
+    expect(on("20241210", "FREQ=YEARLY")).toEqual(["2026-12-10"]);
+    const december = { from: new Date("2026-12-25T00:00:00Z"), to: new Date("2027-01-02T00:00:00Z") };
+    const last = cal("BEGIN:VEVENT", "UID:l", "DTSTART:20260130T090000Z", "RRULE:FREQ=MONTHLY;BYDAY=MO,TU,WE,TH,FR;BYSETPOS=-1", "END:VEVENT");
+    expect(parseIcs(last, december).map((e) => e.start.toISOString().slice(0, 10))).toEqual(["2026-12-31"]);
+  });
+
   it("respects INTERVAL, COUNT and UNTIL, and survives an unreadable entry", () => {
     const ev = (uid: string, start: string, rule: string) => ["BEGIN:VEVENT", `UID:${uid}`, `DTSTART:${start}`, `RRULE:${rule}`, "END:VEVENT"];
     expect(starts(cal(...ev("a", "20261201T090000Z", "FREQ=WEEKLY;INTERVAL=2")))).toEqual(["2026-12-15T09:00:00.000Z"]);
@@ -119,7 +139,45 @@ describe("parseIcs", () => {
   });
 });
 
+describe("parseCalendar", () => {
+  const week = { from: new Date("2026-12-07T00:00:00Z"), to: new Date("2026-12-21T00:00:00Z") };
+  it("gives the calendar's name, each date's planned time, and what it couldn't read", () => {
+    const c = parseCalendar(
+      [
+        "BEGIN:VCALENDAR", "X-WR-CALNAME;VALUE=TEXT:Classes\\, term 2",
+        "BEGIN:VEVENT", "UID:s", "DTSTART:20261207T090000Z", "RRULE:FREQ=WEEKLY", "END:VEVENT",
+        "BEGIN:VEVENT", "UID:s", "RECURRENCE-ID:20261214T090000Z", "DTSTART:20261215T150000Z", "END:VEVENT",
+        "BEGIN:VEVENT", "UID:later", "DTSTART:20270301T090000Z", "END:VEVENT",
+        "BEGIN:VEVENT", "UID:gone", "STATUS:CANCELLED", "DTSTART:20261208T090000Z", "END:VEVENT",
+        "BEGIN:VEVENT", "UID:odd", "DTSTART;TZID=Nowhere Time:20261208T090000", "END:VEVENT",
+        "END:VCALENDAR",
+      ].join("\r\n"),
+      week,
+    );
+    expect(c).toMatchObject({ name: "Classes, term 2", entries: 4, unreadable: new Set(["odd"]) });
+    const slots = c.events.map((e) => [e.uid, e.slot, e.start.toISOString()]);
+    expect(slots).toContainEqual(["s", "2026-12-07T09:00:00.000Z", "2026-12-07T09:00:00.000Z"]);
+    expect(slots).toContainEqual(["s", "2026-12-14T09:00:00.000Z", "2026-12-15T15:00:00.000Z"]);
+    expect(slots).toContainEqual(["later", null, "2027-03-01T09:00:00.000Z"]);
+    expect(parseCalendar("BEGIN:VCALENDAR\nEND:VCALENDAR", week)).toMatchObject({ name: null, entries: 0 });
+  });
+});
+
+describe("parsePatch", () => {
+  it("keeps only the fields that were sent, and still checks them", () => {
+    expect(parsePatch(ControlSettings, { cpu: "amd" })).toEqual({ cpu: "amd" });
+    expect(parsePatch(MeetingInput, { autoJoin: false, nonsense: 1 })).toEqual({ autoJoin: false });
+    expect(parsePatch(MeetingInput, {})).toEqual({});
+    expect(() => parsePatch(ControlSettings, { maxRunHours: 99 })).toThrow(z.ZodError);
+    expect(() => parsePatch(ControlSettings, undefined)).toThrow(z.ZodError);
+  });
+});
+
 describe("MeetingInput", () => {
+  it("still reads imported meetings stored before their calendar was remembered", () => {
+    const old = { title: "x", url: "https://zoom.us/j/1", startAt: "2026-11-15T10:00:00Z", endAt: "2026-11-15T11:00:00Z", id: "ics_1", platform: "zoom", status: "scheduled", createdAt: "", source: "ics" };
+    expect(Meeting.parse(old).ics).toBeNull();
+  });
   it("applies sensible defaults", () => {
     const m = MeetingInput.parse({
       title: "Class",

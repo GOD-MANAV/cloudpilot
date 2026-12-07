@@ -48,12 +48,20 @@ The owner key is shown once, so keep it in a password manager. Signing in needs 
 **More devices:** you don't need the terminal again. On any signed-in device open **Settings → Add a device** (phone) or **AI access → Add a device** (web). It shows a QR code that works once, for 10 minutes, and never contains your owner key. Scan it from the new phone (or paste its link on the web sign-in page), then enter your authenticator code. A phone also remembers its pairing, so signing in again later needs only the 6-digit code.
 
 ### Updating later
-Run the same command again from the cloned folder (`git pull` first to get the latest code). The script sees the existing deployment and **keeps your keys, address and machine**. It only:
+In Cloud Shell (it keeps no files between sessions, so this fetches the code again):
+```bash
+rm -rf ~/cloudpilot && git clone https://github.com/<you>/cloudpilot.git ~/cloudpilot && bash ~/cloudpilot/infra/bootstrap.sh
+```
+The script sees the existing deployment and **keeps your keys, address and machine**. It only:
 - republishes the control plane (the Azure Function);
 - opens SSH for one address with `CP_SSH_FROM=<your-ip>/32`, or closes it with `CP_SSH_FROM=off`;
 - changes the monthly budget with `CP_BUDGET_USD=<dollars>`.
 
-Then update the software on the machine itself: start it, open the app's terminal and run `sudo cloudpilot-update`. To start over from scratch, delete the resource group first (`az group delete -n cloudpilot-rg`).
+Then update the machine itself. Start it from the app, wait until Home shows it's ready, and run this in Cloud Shell:
+```bash
+az vm run-command invoke -g cloudpilot-rg -n cloudpilot-vm --command-id RunShellScript --scripts "cloudpilot-update && bash /opt/cloudpilot/infra/vm-setup.sh" --query 'value[0].message' -o tsv
+```
+It ends with `CloudPilot setup: OK`. Stop the machine afterwards; the new desktop look applies the next time it starts. To start over from scratch, delete the resource group first (`az group delete -n cloudpilot-rg`).
 
 ## 1b. Install the Android app (no Expo account needed)
 GitHub builds the APK for you on every change to the app.
@@ -63,7 +71,7 @@ GitHub builds the APK for you on every change to the app.
 
 You can also start a build by hand under **Actions → Android APK → Run workflow**. The APK is unsigned for the Play Store but fine to sideload, and newer builds install over older ones.
 
-**Notifications:** install the free **ntfy** app, then in CloudPilot go to **Settings → Phone notifications → Subscribe in ntfy**. No account or Google services are needed.
+**Notifications:** install the free **ntfy** app, then in CloudPilot go to **Settings → Notifications → Subscribe in ntfy**. No account or Google services are needed.
 
 The website is optional and **offline by default**. Publish it with **Actions → Website (GitHub Pages) → Run workflow (publish)**, and take it down again with *unpublish*.
 
@@ -110,12 +118,15 @@ Revoke a link at any time. Revocation reaches the VM within 30 seconds.
 - **The machine is off unless you start it.** Setup turns it off when it finishes. It only starts:
   - when you tap **Start** (or **Join now** on a meeting), or
   - for a meeting you switched to *Start the machine and join by itself*. New meetings are **scheduled only** by default; change that default under *Settings → Machine → New meetings start the machine*.
-- It turns itself off after **20 idle minutes** (a meeting, an open terminal or live session, or a busy CPU counts as activity), and as safety nets:
+- It turns itself off after **20 idle minutes** (60 while *Keep on* is active; both can be changed or switched off in *Settings → Machine*). These count as use: a meeting, using the live desktop (on the website: moving its mouse), typing in the terminal and its output for 2 hours after that, AI commands, file transfers, and a busy CPU. An app or page that is only left open doesn't. As safety nets it also stops:
   - after the **safety stop** time (default 8 hours, *Settings → Machine*; never during a meeting),
   - every night at 02:00,
   - when the monthly budget is used up (never during a meeting).
 - While it's off you pay only for its disk (about $2.40 a month) and pennies for the control plane.
-- **Update the agent:** in the app's terminal, run `sudo cloudpilot-update`.
+- **Reminder:** you get a notification every 2 hours the machine has been on (*Settings → Notifications*).
+- **Live desktop:** the phone works as a trackpad. Tap **?** on that screen for all gestures. *Keyboard* types straight onto the desktop, and *Copy* and *Paste* share text with your phone.
+- **Files:** *Home → Files* sends files from your phone to the desktop's Downloads folder, and saves files from there to your phone. On the website it's on the Overview page.
+- **Update the agent:** see [Updating later](#updating-later).
 - **Bigger machine for AI work:** *Settings → Machine → Advanced: machine size* has two sizes. One applies when you start the machine yourself (AI links, terminal, builds). The other applies when a meeting starts it. Both begin at the size `bootstrap.sh` set up, and the machine switches size each time it starts. Sizes above 4 vCPU may need a quota increase on Azure for Students. If Azure refuses a meeting size, the meeting still starts at the current size. If the machine is already running at another size, *Restart at this size* stops it and brings it back at your work size in about 2 minutes (not while a meeting is running).
 
 ## Troubleshooting

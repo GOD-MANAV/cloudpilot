@@ -1,7 +1,8 @@
-import { sha256Hex, type VmPowerState } from "@cloudpilot/shared";
+import { Meeting, sha256Hex, type VmPowerState } from "@cloudpilot/shared";
 import { beforeEach, describe, expect, it } from "vitest";
-import { API_METHODS, createApp, type Req } from "./app.js";
-import type { VmController } from "./azure.js";
+import { API_METHODS, createApp, runningMeetings, type Req } from "./app.js";
+import { AzureVmController, type VmController } from "./azure.js";
+import type { Config } from "./config.js";
 import { MemoryStore } from "./store.js";
 
 const OWNER = "cp_owner_token";
@@ -301,9 +302,9 @@ describe("meetings + tick", () => {
     expect(vm.power).toBe("deallocated");
 
     await call("POST", "/vm/start");
-    const m = (await call("POST", "/meetings", meeting)).body as { id: string };
+    const m = (await call("POST", "/meetings", { ...meeting, endAt: "2026-11-15T09:00:00Z" })).body as { id: string };
     await call("PATCH", `/meetings/${m.id}`, { status: "live" });
-    clock = new Date(clock.getTime() + 3 * 3600_000);
+    clock = new Date(clock.getTime() + 3 * 3600_000); // 09:01, running over by a minute
     await api.tick();
     expect(vm.power).toBe("running");
 
@@ -312,6 +313,61 @@ describe("meetings + tick", () => {
     clock = new Date(clock.getTime() + 10 * 3600_000);
     await api.tick();
     expect(vm.power).toBe("running");
+  });
+
+  it("a meeting stuck on 'live' doesn't hold off the safety stop or the budget guard", async () => {
+    const stuck = (await call("POST", "/meetings", meeting)).body as { id: string };
+    await call("PATCH", `/meetings/${stuck.id}`, { status: "live" });
+    clock = new Date("2026-11-28T04:00:00Z"); // 13 days later
+    await call("POST", "/vm/start");
+    expect((await call("POST", "/vm/restart")).status).toBe(200); // nor does it block a restart
+    await call("GET", "/vm/status");
+    expect(vm.power).toBe("running");
+    clock = new Date("2026-11-29T00:00:00Z"); // 20 h running
+    await api.tick();
+    expect(vm.power).toBe("deallocated");
+
+    await call("POST", "/vm/start");
+    await store.putUsage({ month: "2026-11", hours: 200, usd: 8.5, lastSampleAt: null });
+    await api.tick();
+    expect(vm.power).toBe("deallocated");
+  });
+
+  it("never counts a meeting as over while the bot may still be in it", () => {
+    const m = (x: Partial<Meeting>) =>
+      Meeting.parse({ ...meeting, id: "m", platform: "meet", status: "live", createdAt: "", ...x }); // 04:30 to 06:00, 15 min overrun
+    const at = (time: string, x: Partial<Meeting> = {}) => runningMeetings([m(x)], new Date(`2026-11-${time}:00Z`)).length === 1;
+    expect(at("15T06:14")).toBe(true);
+    expect(at("15T06:20")).toBe(true); // saving the recording
+    expect(at("15T06:46")).toBe(false);
+    expect(at("15T08:50", { overrunMinutes: 180 })).toBe(true);
+    expect(at("15T05:00", { status: "joining" })).toBe(true);
+    expect(at("15T05:00", { status: "scheduled" })).toBe(false);
+    // "Join now" ignores the end time: the bot stays up to 4 h
+    const joined = { joinNowAt: "2026-11-15T05:50:00Z" };
+    expect(at("15T09:49", joined)).toBe(true);
+    expect(at("15T10:21", joined)).toBe(false);
+    // pressed days early, then stuck: not "live" until the real start; then live again at the scheduled time
+    const early = { joinNowAt: "2026-11-12T05:00:00Z" };
+    expect(at("13T05:00", early)).toBe(false);
+    expect(at("15T04:30", early)).toBe(true);
+    expect(at("15T08:29", early)).toBe(true);
+    expect(at("16T04:30", early)).toBe(false);
+  });
+
+  it("changing one thing about a meeting or a setting keeps the rest", async () => {
+    const chosen = {
+      ...meeting, presence: "static-image", record: false, overrunMinutes: 60, leaveWhenAloneMinutes: 0, joinAs: "guest", guestName: "Alex",
+      screenshots: { enabled: false, randomMinMinutes: 1, randomMaxMinutes: 2, onSlideChange: false, slideSensitivity: 20 },
+      delivery: { drive: true, email: true, keepOnVm: false, includeRecording: false },
+    };
+    const m = (await call("POST", "/meetings", chosen)).body as Meeting;
+    expect((await call("PATCH", `/meetings/${m.id}`, { autoJoin: false })).body).toEqual({ ...m, autoJoin: false });
+    await call("PATCH", `/meetings/${m.id}`, { autoJoin: true });
+    expect((await call("PATCH", `/meetings/${m.id}`, { status: "live" })).body).toEqual({ ...m, status: "live" });
+
+    await call("PUT", "/settings", { autoStartNewMeetings: true, maxRunHours: 3, cpu: "intel" });
+    expect((await call("PUT", "/settings", { cpu: "amd" })).body).toEqual({ autoStartNewMeetings: true, maxRunHours: 3, cpu: "amd" });
   });
 
   it("keep-on holds off the safety stop: for some hours, or until you press Stop", async () => {
@@ -370,6 +426,20 @@ describe("meetings + tick", () => {
     expect(sync.due).toContain(m.id);
   });
 
+  it("join-now reaches the bot for a meeting that's over or days away", async () => {
+    for (const days of [-2, 3]) {
+      const at = (h: number) => new Date(clock.getTime() + (days * 24 + h) * 3600_000).toISOString();
+      const m = (await call("POST", "/meetings", { ...meeting, autoJoin: false, startAt: at(0), endAt: at(1) })).body as { id: string };
+      const seen = async () => ((await call("GET", "/agent/sync")).body as { due: string[]; meetings: { id: string }[] });
+      expect((await seen()).meetings.map((x) => x.id)).not.toContain(m.id);
+      await call("POST", `/meetings/${m.id}/join-now`);
+      expect((await seen()).due).toContain(m.id);
+      await call("PATCH", `/meetings/${m.id}`, { status: "live" });
+      clock = new Date(clock.getTime() + 60 * 60_000); // an hour in: still known to the bot
+      expect((await seen()).meetings.map((x) => x.id)).toContain(m.id);
+    }
+  });
+
   it("imports meetings from an ICS feed (opt-in auto-join)", async () => {
     const ics = [
       "BEGIN:VCALENDAR",
@@ -411,6 +481,275 @@ describe("meetings + tick", () => {
     expect(JSON.stringify(cals)).not.toContain("secret");
     expect((await call("DELETE", `/calendars/${cals[0]!.id}`)).status).toBe(204);
     expect(await store.getFlag("ics-url")).toBe("https://calendar.google.com/secret/basic.ics");
+  });
+});
+
+describe("machine address", () => {
+  it("is known while the machine is off and its IP is gone", async () => {
+    const ctl = new AzureVmController({ subscriptionId: "s", dnsLabel: "box", location: "centralindia" } as Config);
+    let ip = async (): Promise<object> => {
+      throw new Error("ResourceNotFound");
+    };
+    Object.assign(ctl, {
+      compute: { virtualMachines: { get: async () => ({ location: "centralindia" }), instanceView: async () => ({ statuses: [{ code: "PowerState/deallocated" }] }) } },
+      network: { publicIPAddresses: { get: () => ip() } },
+    });
+    expect(await ctl.status()).toMatchObject({ power: "deallocated", publicIp: null, fqdn: "box.centralindia.cloudapp.azure.com" });
+    ip = async () => ({ ipAddress: "1.2.3.4", dnsSettings: { fqdn: "real.example.com" } });
+    expect((await ctl.status()).fqdn).toBe("real.example.com");
+  });
+});
+
+describe("calendars", () => {
+  const A = "https://calendar.google.com/secret-a/basic.ics";
+  const B = "https://calendar.google.com/secret-b/basic.ics";
+  const ZOOM = "LOCATION:https://zoom.us/j/123";
+  let feeds: Record<string, string | Error>;
+
+  const stamp = (iso: string) => iso.replace(/[-:]/g, "") + "00Z"; // "2026-11-16T10:00" → 20261116T100000Z
+  /** A one-hour event. */
+  const ev = (uid: string, start: string, ...more: string[]) => [
+    "BEGIN:VEVENT", `UID:${uid}`, `SUMMARY:Class ${uid}`, `DTSTART:${stamp(start)}`, `DTEND:${stamp(start.replace(/T(..)/, (_, h: string) => `T${String(+h + 1).padStart(2, "0")}`))}`, ZOOM, ...more, "END:VEVENT",
+  ];
+  const cal = (...events: string[][]) => ["BEGIN:VCALENDAR", ...events.flat(), "END:VCALENDAR"].join("\r\n");
+  const add = (url = A) => call("POST", "/meetings/import-ics", { icsUrl: url });
+  const list = async () => (await call("GET", "/meetings")).body as Meeting[];
+  const starts = async () => (await list()).map((m) => m.startAt.slice(5, 16));
+  const patch = (m: Meeting, body: object) => call("PATCH", `/meetings/${m.id}`, body);
+  /** The hourly refresh, an hour later by default. */
+  const refresh = async (at = new Date(clock.getTime() + 3600_000)) => {
+    clock = at;
+    return api.tick();
+  };
+
+  beforeEach(async () => {
+    feeds = {}; // clock: 15 Nov 2026 04:00Z, a Sunday
+    api = createApp({
+      store, vm, ownerTokenSha256: await sha256Hex(OWNER), signingKey: KEY, budgetUsd: 8, prejoinMinutes: 8, now: () => clock,
+      fetch: (async (url: string) => {
+        const f = feeds[url]!;
+        if (f instanceof Error) throw f;
+        return new Response(f);
+      }) as typeof fetch,
+    });
+  });
+
+  /** Stored as an import did before meetings remembered their calendar. */
+  async function oldImport(uid: string, start: string, more: Partial<Meeting> = {}) {
+    const iso = `${start}:00.000Z`;
+    const id = "ics_" + (await sha256Hex(`${uid}|${iso}`)).slice(0, 16);
+    const { ics: _, ...row } = Meeting.parse({
+      title: `Class ${uid}`, url: "https://zoom.us/j/123", startAt: iso, endAt: new Date(Date.parse(iso) + 3600_000).toISOString(),
+      id, platform: "zoom", status: "scheduled", createdAt: iso, source: "ics", ...more,
+    });
+    await store.putMeeting(row as Meeting);
+    return id;
+  }
+
+  it("imports with Drive and email on, and names calendars without giving away the link", async () => {
+    feeds[A] = cal(ev("a", "2026-11-16T10:00")).replace("BEGIN:VEVENT", "X-WR-CALNAME:Lectures\r\nBEGIN:VEVENT");
+    feeds[B] = cal(ev("b", "2026-11-17T10:00", "SUMMARY:" + "x".repeat(300)));
+    await add(A);
+    await add(B);
+    expect((await list()).map((m) => [m.autoJoin, m.delivery])).toEqual(Array(2).fill([false, { drive: true, email: true, keepOnVm: true, includeRecording: true }]));
+    const r = (await call("GET", "/calendars")).body as { id: string }[];
+    expect(r).toEqual([
+      { id: expect.any(String), host: "calendar.google.com", name: "Lectures" },
+      { id: expect.any(String), host: "calendar.google.com", name: null },
+    ]);
+    expect(JSON.stringify([r, await list()])).not.toContain("secret");
+    feeds[B] = feeds[B].replace("BEGIN:VEVENT", "X-WR-CALNAME:Work\r\nBEGIN:VEVENT");
+    await refresh();
+    expect((await call("GET", "/calendars")).body).toMatchObject([{ name: "Lectures" }, { name: "Work" }]);
+  });
+
+  it("a moved event keeps your choices and leaves nothing at the old time; a cancelled one goes", async () => {
+    feeds[A] = cal(ev("a", "2026-11-16T10:00"), ev("b", "2026-11-17T10:00"), ev("c", "2026-11-18T10:00"));
+    await add();
+    for (const m of await list())
+      await patch(m, { autoJoin: true, presence: "static-image", delivery: { drive: true, email: false, keepOnVm: true, includeRecording: false } });
+    const before = await list();
+    feeds[A] = cal(ev("a", "2026-11-19T15:00"), ev("c", "2026-11-18T10:00", "STATUS:CANCELLED"));
+    await refresh();
+    expect(await list()).toEqual([{ ...before[0], startAt: "2026-11-19T15:00:00.000Z", endAt: "2026-11-19T16:00:00.000Z" }]);
+
+    // Moved past the 14 days: followed there, so the choices are still there when it comes round.
+    feeds[A] = cal(ev("a", "2026-12-20T15:00"), ev("new", "2026-12-21T15:00"));
+    await refresh();
+    await refresh();
+    expect(await list()).toMatchObject([{ id: before[0]!.id, startAt: "2026-12-20T15:00:00.000Z", autoJoin: true }]);
+  });
+
+  it("follows one moved date of a repeating event, a skipped one, and the whole series", async () => {
+    const weekly = (start: string, ...more: string[]) => ev("w", start, "RRULE:FREQ=WEEKLY;BYDAY=MO,WE,FR", ...more);
+    feeds[A] = cal(weekly("2026-11-02T10:00"));
+    await add();
+    expect(await starts()).toEqual(["11-16T10:00", "11-18T10:00", "11-20T10:00", "11-23T10:00", "11-25T10:00", "11-27T10:00"]);
+    const [mon, wed, fri] = await list();
+    await patch(mon!, { autoJoin: true });
+    await patch(wed!, { autoJoin: true });
+
+    // Monday moves onto Friday's time, Friday is skipped.
+    feeds[A] = cal(weekly("2026-11-02T10:00", "EXDATE:20261120T100000Z"), ev("w", "2026-11-20T10:00", "RECURRENCE-ID:20261116T100000Z"));
+    await refresh();
+    expect(await starts()).toEqual(["11-18T10:00", "11-20T10:00", "11-23T10:00", "11-25T10:00", "11-27T10:00"]);
+    expect((await list()).filter((m) => m.autoJoin).map((m) => m.id)).toEqual([wed!.id, mon!.id]);
+    expect(await store.getMeeting(fri!.id)).toBeNull();
+
+    // The whole series moves to 14:00.
+    feeds[A] = cal(weekly("2026-11-02T14:00"));
+    await refresh();
+    expect(await starts()).toEqual(["11-16T14:00", "11-18T14:00", "11-20T14:00", "11-23T14:00", "11-25T14:00", "11-27T14:00"]);
+    expect((await list()).filter((m) => m.autoJoin).map((m) => m.startAt.slice(5, 10))).toContain("11-18");
+    expect((await list()).filter((m) => m.autoJoin)).toHaveLength(2);
+  });
+
+  it("a date that only just came within 14 days doesn't inherit auto-join from a cancelled one", async () => {
+    clock = new Date("2026-11-15T09:30:00Z");
+    feeds[A] = cal(ev("d", "2026-11-01T10:00", "RRULE:FREQ=DAILY"));
+    await add();
+    const last = (await list()).at(-1)!;
+    expect(last.startAt).toBe("2026-11-28T10:00:00.000Z");
+    await patch(last, { autoJoin: true });
+    feeds[A] = cal(ev("d", "2026-11-01T10:00", "RRULE:FREQ=DAILY", "EXDATE:20261128T100000Z"));
+    await refresh(new Date("2026-11-15T10:00:00Z"));
+    expect((await list()).at(-1)).toMatchObject({ startAt: "2026-11-29T10:00:00.000Z", autoJoin: false });
+    expect(await store.getMeeting(last.id)).toBeNull();
+  });
+
+  it("a failed, cut-off, empty or unreadable download never removes anything", async () => {
+    const good = cal(ev("a", "2026-11-16T10:00"), ev("b", "2026-11-17T10:00"));
+    feeds[A] = good;
+    await add();
+    const before = await list();
+    const unreadable = ev("b", "2026-11-17T10:00").map((l) => (l.startsWith("DTSTART") ? "DTSTART;TZID=Nowhere Time:20261117T100000" : l));
+    const bad = [
+      new Error("timeout"), "", "<html>sign in</html>", "BEGIN:VCALENDAR", good.slice(0, good.indexOf("UID:b")), cal(), cal(["BEGIN:VEVENT", "garbage", "END:VEVENT"]),
+      cal(ev("a", "2026-11-16T10:00"), unreadable),
+      good.replaceAll(ZOOM, "LOCATION:Busy"), // published without details: the link we had still works
+    ];
+    for (const f of bad) {
+      feeds[A] = f;
+      await refresh();
+      expect(await list()).toEqual(before);
+    }
+  });
+
+  it("leaves meetings that are live, over, or being joined alone, and other people's calendars' and your own", async () => {
+    feeds[A] = cal(...["live", "done", "failed", "now", "past", "gone"].map((u, i) => ev(u, `2026-11-15T${10 + i}:00`)), ev("z", "2026-11-20T10:00"));
+    feeds[B] = cal(ev("b", "2026-11-17T10:00"));
+    await add(A);
+    await add(B);
+    await call("POST", "/meetings", { ...meeting, autoJoin: false, startAt: "2026-11-18T10:00:00Z", endAt: "2026-11-18T11:00:00Z" });
+    const by = Object.fromEntries((await list()).map((m) => [m.ics?.uid ?? "mine", m]));
+    for (const s of ["live", "done", "failed"]) await patch(by[s]!, { status: s });
+    await patch(by.past!, { startAt: "2026-11-15T01:00:00Z", endAt: "2026-11-15T02:00:00Z" });
+    clock = new Date("2026-11-15T04:58:00Z");
+    await call("POST", `/meetings/${by.now!.id}/join-now`);
+    feeds[A] = cal(ev("z", "2026-11-20T10:00"));
+    await refresh(new Date("2026-11-15T05:00:00Z"));
+    expect((await list()).map((m) => m.ics?.uid ?? "mine").sort()).toEqual(["b", "done", "failed", "live", "mine", "now", "past", "z"]);
+  });
+
+  it("a meeting the bot is in can't be deleted while the machine runs", async () => {
+    feeds[A] = cal(ev("a", "2026-11-16T10:00"));
+    await add();
+    const a = (await list())[0]!;
+    await patch(a, { status: "live" });
+    vm.power = "running";
+    expect((await call("DELETE", `/meetings/${a.id}`)).status).toBe(409);
+    vm.power = "deallocated"; // it died mid-meeting
+    expect((await call("DELETE", `/meetings/${a.id}`)).status).toBe(204);
+  });
+
+  it("a meeting you removed stays removed, until its calendar is connected again", async () => {
+    feeds[A] = cal(ev("a", "2026-11-16T10:00"), ev("b", "2026-11-17T10:00"));
+    await add();
+    const a = (await list()).find((m) => m.ics?.uid === "a")!;
+    expect((await call("DELETE", `/meetings/${a.id}`)).status).toBe(204);
+    await refresh();
+    feeds[A] = cal(ev("a", "2026-11-16T15:00"), ev("b", "2026-11-17T10:00")); // also when it moves
+    await refresh();
+    expect((await list()).map((m) => m.ics?.uid)).toEqual(["b"]);
+    const [c] = (await call("GET", "/calendars")).body as { id: string }[];
+    await call("DELETE", `/calendars/${c!.id}`);
+    await add();
+    expect((await list()).map((m) => m.ics?.uid)).toEqual(["a", "b"]);
+  });
+
+  it("an event held once and moved to another day is a new meeting with the same choices", async () => {
+    feeds[A] = cal(ev("a", "2026-11-15T05:00"));
+    await add();
+    const first = (await list())[0]!;
+    await patch(first, { autoJoin: true, presence: "static-image", status: "done", note: "Left: everyone else had gone" });
+    feeds[A] = cal(ev("a", "2026-11-17T10:00"));
+    await refresh(new Date("2026-11-15T07:00:00Z"));
+    await refresh();
+    expect(await list()).toMatchObject([
+      { id: first.id, status: "done", startAt: "2026-11-15T05:00:00.000Z" },
+      { status: "scheduled", startAt: "2026-11-17T10:00:00.000Z", autoJoin: true, presence: "static-image", note: null },
+    ]);
+
+    // Moved, held, then moved back to a time it was planned for before: still doesn't overwrite what was held.
+    feeds[A] = cal(ev("a", "2026-11-18T10:00"));
+    await refresh();
+    await patch((await list())[1]!, { status: "done" });
+    feeds[A] = cal(ev("a", "2026-11-17T10:00"));
+    await refresh();
+    expect((await list()).map((m) => [m.startAt.slice(5, 10), m.status])).toEqual([["11-15", "done"], ["11-17", "scheduled"], ["11-18", "done"]]);
+  });
+
+  it("removing a calendar removes its upcoming meetings, unless another calendar has them too", async () => {
+    feeds[A] = cal(ev("a", "2026-11-16T10:00"), ev("both", "2026-11-17T10:00"), ev("held", "2026-11-18T10:00"));
+    feeds[B] = cal(ev("both", "2026-11-17T10:00"));
+    await add(A);
+    await add(B);
+    expect(await list()).toHaveLength(3); // the shared one isn't doubled
+    for (const m of await list()) await patch(m, m.ics!.uid === "held" ? { status: "done" } : { autoJoin: true });
+    const [a, b] = (await call("GET", "/calendars")).body as { id: string }[];
+    expect((await call("DELETE", `/calendars/${a!.id}`)).status).toBe(204);
+    expect((await list()).map((m) => [m.ics!.uid, m.autoJoin])).toEqual([["both", true], ["held", false]]);
+    await call("DELETE", `/calendars/${b!.id}`);
+    expect((await list()).map((m) => m.ics!.uid)).toEqual(["held"]);
+  });
+
+  it("a calendar removed while it downloads stays removed", async () => {
+    feeds[A] = cal(ev("a", "2026-11-16T10:00"));
+    await add();
+    const [a] = (await call("GET", "/calendars")).body as { id: string }[];
+    api = createApp({
+      store, vm, ownerTokenSha256: await sha256Hex(OWNER), signingKey: KEY, budgetUsd: 8, prejoinMinutes: 8, now: () => clock,
+      fetch: (async () => {
+        await call("DELETE", `/calendars/${a!.id}`);
+        return new Response(feeds[A] as string);
+      }) as typeof fetch,
+    });
+    await refresh();
+    expect(await list()).toEqual([]);
+    expect((await call("GET", "/calendars")).body).toEqual([]);
+  });
+
+  it("adopts meetings imported before calendars were remembered", async () => {
+    await store.setFlag("ics-url", `${A}\n${B}`);
+    const kept = await oldImport("a", "2026-11-16T10:00", { autoJoin: true, presence: "static-image" });
+    const keptB = await oldImport("b", "2026-11-17T10:00", { autoJoin: true });
+    const moved = await oldImport("m", "2026-11-18T10:00", { autoJoin: true });
+    const unknown = await oldImport("x", "2026-11-19T10:00", { autoJoin: true });
+    // A's new event looks like one of B's (same title and link), and A is read first.
+    feeds[A] = cal(ev("a", "2026-11-16T10:00"), ev("a2", "2026-11-20T10:00", "SUMMARY:Class b"));
+    feeds[B] = cal(ev("b", "2026-11-17T10:00"), ev("m", "2026-11-18T15:00"));
+    await refresh();
+    await refresh();
+    const rows = await list();
+    expect(rows.pop()).toMatchObject({ autoJoin: false, ics: { uid: "a2" } });
+    expect(rows.map((m) => m.id)).toEqual([kept, keptB, moved, unknown]); // no doubles, none lost
+    expect(rows.every((m) => m.autoJoin)).toBe(true);
+    expect(rows[0]).toMatchObject({ presence: "static-image", delivery: { drive: true, email: true }, ics: { uid: "a" } });
+    expect(rows[2]!.startAt).toBe("2026-11-18T15:00:00.000Z");
+    // From now on it follows its event.
+    feeds[A] = cal(ev("other", "2026-11-25T10:00"));
+    await refresh();
+    expect(await store.getMeeting(kept)).toBeNull();
   });
 });
 

@@ -51,7 +51,7 @@ export function Live() {
   const goLive = () =>
     run(async () => {
       const ws = await client!.agentLink("/live", true);
-      setLive(await startLive(ws));
+      setLive(await startLive(ws, () => setLive(null)));
     }, "You're live — mic stays muted until you unmute");
   const endLive = () => {
     live?.stop();

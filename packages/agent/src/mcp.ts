@@ -10,6 +10,8 @@ export interface McpDeps {
   sandbox: Sandbox;
   fqdn: string;
   onActivity: () => void;
+  /** Keep the machine on while a command runs; returns the release. */
+  hold?: () => () => void;
   /** Live activity feed shown in the app (optional in tests). */
   activity?: ActivityLog;
   actor?: { id: string; label: string };
@@ -144,7 +146,10 @@ export function buildMcpServer(deps: McpDeps): McpServer {
       },
     },
     async ({ command, cwd, timeout_seconds }) => {
-      deps.onActivity();
+      // A quiet build must not look idle. Released at the command's own time limit even if a
+      // background process it left behind keeps its output open (the call itself then never ends).
+      const release = deps.hold?.() ?? (() => undefined);
+      const limit = setTimeout(release, (timeout_seconds + 15) * 1000).unref();
       const r = await logged(
         "run_command",
         command,
@@ -154,13 +159,14 @@ export function buildMcpServer(deps: McpDeps): McpServer {
               if (id) deps.activity?.attach(id, p);
             },
             onData: (chunk) => {
-              deps.onActivity();
               if (id) deps.activity?.output(id, chunk);
             },
           }),
         (res) => ({ ok: res.code === 0, code: res.code }),
-      );
-      deps.onActivity();
+      ).finally(() => {
+        clearTimeout(limit);
+        release();
+      });
       return text(`exit=${r.code}${r.timedOut ? " (timed out)" : ""}\n${r.output}`);
     },
   );

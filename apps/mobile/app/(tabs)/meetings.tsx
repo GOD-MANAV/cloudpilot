@@ -8,6 +8,8 @@ import { Cols, MaxWidth } from "../../src/layout";
 import { useSession } from "../../src/session";
 import { Btn, Card, Chip, Empty, ErrorText, F, Icon, Row, Seg, T, Toggle, fmtDay, fmtTime } from "../../src/ui";
 
+const calendarKind = (host: string) => (/google/.test(host) ? "Google Calendar" : /outlook|office/.test(host) ? "Outlook / Teams" : host);
+
 function MeetingCard({ m, onToggle, onJoin, onDelete, busy }: { m: Meeting; onToggle: () => void; onJoin: () => void; onDelete: () => void; busy: boolean }) {
   const { c } = useSession();
   const mins = Math.round((Date.parse(m.endAt) - Date.parse(m.startAt)) / 60_000);
@@ -114,12 +116,12 @@ export default function Meetings() {
 
           <Card>
             <T v="h3">Import your calendar</T>
-            <T v="sub">Paste a calendar's private link once; you can add Google and Outlook/Teams together. CloudPilot checks them every hour and brings in the next 14 days, including daily and weekly repeats.</T>
+            <T v="sub">Paste a calendar's private link once; you can add Google and Outlook/Teams together. CloudPilot checks them every hour and brings in the next 14 days, including daily and weekly repeats. Removing a calendar also removes its upcoming meetings.</T>
             <T v="sub">
               • Google Calendar (on a computer): calendar.google.com → ⚙ Settings → click your calendar on the left → “Integrate calendar” → copy “Secret address in iCal
               format”.
             </T>
-            <T v="sub">• Outlook / Teams: Settings → Calendar → Shared calendars → Publish a calendar → copy the ICS link.</T>
+            <T v="sub">• Outlook / Teams: Settings → Calendar → Shared calendars → Publish a calendar → choose “Can view all details” (with less, the meeting links are missing) → Publish → copy the ICS link.</T>
             <TextInput
               value={ics}
               onChangeText={setIcs}
@@ -139,9 +141,9 @@ export default function Meetings() {
             {cals.data?.map((k) => (
               <Row
                 key={k.id}
-                title={/google/.test(k.host) ? "Google Calendar" : /outlook|office/.test(k.host) ? "Outlook / Teams" : k.host}
-                sub="Checked every hour"
-                right={<Btn small kind="danger" label="Remove" busy={busy} onPress={() => run(async () => (await client!.removeCalendar(k.id), cals.reload()))} />}
+                title={k.name ?? calendarKind(k.host)}
+                sub={k.name ? `${calendarKind(k.host)} · checked every hour` : "Checked every hour"}
+                right={<Btn small kind="danger" label="Remove" busy={busy} onPress={() => run(async () => (await client!.removeCalendar(k.id), cals.reload(), list.reload()))} />}
               />
             ))}
           </Card>

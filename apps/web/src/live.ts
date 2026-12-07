@@ -7,7 +7,8 @@ export interface LiveSession {
   stream: MediaStream;
 }
 
-export async function startLive(wsUrl: string, onState?: (s: unknown) => void): Promise<LiveSession> {
+/** `onEnd` runs when the connection closes (the meeting ended, the machine stopped): camera and mic are off by then. */
+export async function startLive(wsUrl: string, onEnd: () => void): Promise<LiveSession> {
   const stream = await navigator.mediaDevices.getUserMedia({
     video: { width: { ideal: 1280 }, height: { ideal: 720 }, facingMode: "user" },
     audio: { echoCancellation: true, noiseSuppression: true },
@@ -27,6 +28,7 @@ export async function startLive(wsUrl: string, onState?: (s: unknown) => void): 
   });
   const ws = new WebSocket(wsUrl);
   const stop = () => {
+    ws.onclose = null; // stopped here, so it isn't news
     try {
       ws.readyState === WebSocket.OPEN && ws.send(JSON.stringify({ type: "end" }));
     } catch {
@@ -39,16 +41,20 @@ export async function startLive(wsUrl: string, onState?: (s: unknown) => void): 
   await new Promise<void>((resolve, reject) => {
     ws.onopen = () => ws.send(JSON.stringify({ type: "offer", sdp: pc.localDescription!.sdp }));
     ws.onerror = () => reject(new Error("Couldn't reach the machine"));
-    ws.onclose = (e) => e.code === 4401 && reject(new Error("Not authorised"));
+    ws.onclose = (e) => {
+      stop(); // never leave the camera on after the connection is gone
+      reject(new Error(e.code === 4401 ? "Not authorised" : "The connection to the meeting closed")); // does nothing once we're live
+      onEnd();
+    };
     ws.onmessage = async (ev) => {
-      const m = JSON.parse(String(ev.data)) as { type: string; sdp?: string; error?: string; state?: unknown };
+      const m = JSON.parse(String(ev.data)) as { type: string; sdp?: string; error?: string };
       if (m.type === "answer" && m.sdp) {
         await pc.setRemoteDescription({ type: "answer", sdp: m.sdp });
         resolve();
       } else if (m.type === "error") {
         stop();
         reject(new Error(m.error));
-      } else if (m.type === "state") onState?.(m.state);
+      }
     };
   });
   return { stop, stream };

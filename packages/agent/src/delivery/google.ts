@@ -140,11 +140,20 @@ export class Google {
     });
   }
 
-  /** The app's root folder ("CloudPilot"), created once. drive.file can only see folders it created. */
+  /** False only when Drive says it is permanently gone; any other problem is an error. */
+  async exists(id: string): Promise<boolean> {
+    const r = await fetch(`https://www.googleapis.com/drive/v3/files/${encodeURIComponent(id)}?fields=id`, {
+      headers: { authorization: `Bearer ${await this.token()}` },
+    });
+    if (!r.ok && r.status !== 404) throw new Error(`Google API ${r.status}: ${(await r.text()).slice(0, 300)}`);
+    return r.ok;
+  }
+
+  /** The app's root folder ("CloudPilot"), created again if you deleted it. drive.file can only see folders it created. */
   async rootFolder(preferred?: string): Promise<string> {
     if (preferred) return preferred;
     const c = await this.creds.read();
-    if (c?.rootFolderId) return c.rootFolderId;
+    if (c?.rootFolderId && (await this.exists(c.rootFolderId))) return c.rootFolderId;
     const f = await this.createFolder("CloudPilot");
     if (c) await this.creds.write({ ...c, rootFolderId: f.id });
     return f.id;

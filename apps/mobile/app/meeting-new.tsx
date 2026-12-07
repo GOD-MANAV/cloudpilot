@@ -1,6 +1,7 @@
 import { PLATFORM_LABEL, detectPlatform, extractMeetingUrl } from "@cloudpilot/shared";
 import * as Clipboard from "expo-clipboard";
 import { router } from "expo-router";
+import { useHeaderHeight } from "expo-router/react-navigation";
 import { useEffect, useState } from "react";
 import { KeyboardAvoidingView, ScrollView, TextInput, View } from "react-native";
 import { useAction } from "../src/hooks";
@@ -11,6 +12,7 @@ import { Btn, Card, F, Seg, T, Toggle } from "../src/ui";
 const DAYS = [0, 1, 2, 3, 4, 5, 6];
 
 export default function NewMeeting() {
+  const headerHeight = useHeaderHeight();
   const { client, c } = useSession();
   const { busy, run } = useAction();
   const [title, setTitle] = useState("");
@@ -84,7 +86,7 @@ export default function NewMeeting() {
   const dayLabel = (d: number) => (d === 0 ? "Today" : d === 1 ? "Tomorrow" : new Date(Date.now() + d * 86_400_000).toLocaleDateString([], { weekday: "short" }));
 
   return (
-    <KeyboardAvoidingView behavior="padding" style={{ flex: 1, backgroundColor: c.bg }}>
+    <KeyboardAvoidingView behavior="padding" keyboardVerticalOffset={headerHeight} style={{ flex: 1, backgroundColor: c.bg }}>
       <ScrollView contentContainerStyle={{ padding: 20, paddingBottom: 40 }} keyboardShouldPersistTaps="handled">
         <MaxWidth max={900}>
           <Cols>

@@ -180,7 +180,7 @@ export function Settings() {
       </section>
 
       {!running ? (
-        <div className="empty">Start the machine to change delivery, Google and meeting defaults (they're stored on the machine).</div>
+        <div className="empty">Start the machine to change the photo shown when camera is on, Google Drive, email and meeting settings. They're saved on the machine.</div>
       ) : (
         s && (
           <>
@@ -231,43 +231,44 @@ export function Settings() {
                   </button>
                 </div>
               ))}
-              <details style={{ borderTop: "1px solid var(--surface2)", paddingTop: 10 }}>
-                <summary style={{ cursor: "pointer", fontWeight: 600 }}>Advanced: meeting photo</summary>
-                <span className="sub" style={{ display: "block", margin: "8px 0" }}>Shown instead of video when a meeting's camera is set to Photo.</span>
-                <div className="grid">
-                  <label className="field">
-                    <span>Upload from this computer</span>
-                    <input
-                      type="file"
-                      accept="image/png,image/jpeg"
-                      style={{ paddingTop: 9 }}
-                      onChange={(e) => {
-                        const f = e.target.files?.[0];
-                        if (f) void run(() => client!.uploadPresenceImage(f, f.type === "image/png" ? "image/png" : "image/jpeg"), "Photo updated");
-                      }}
-                    />
-                  </label>
-                  <form
-                    className="field"
-                    onSubmit={(e) => {
-                      e.preventDefault();
-                      const input = e.currentTarget.elements.namedItem("photoLink") as HTMLInputElement;
-                      void run(async () => {
-                        await client!.presenceImageFromLink(input.value.trim());
-                        input.value = "";
-                      }, "Photo updated");
+            </section>
+
+            <section className="card">
+              <h2>Photo shown when camera is on</h2>
+              <span className="sub">Used when a meeting is set to “My photo”.</span>
+              <div className="grid">
+                <label className="field">
+                  <span>Upload from this computer</span>
+                  <input
+                    type="file"
+                    accept="image/png,image/jpeg"
+                    style={{ paddingTop: 9 }}
+                    onChange={(e) => {
+                      const f = e.target.files?.[0];
+                      if (f) void run(() => client!.uploadPresenceImage(f, f.type === "image/png" ? "image/png" : "image/jpeg"), "Photo updated");
                     }}
-                  >
-                    <span>Or use a link (direct image, or Google Drive / Dropbox shared as “Anyone with the link”)</span>
-                    <div style={{ display: "flex", gap: 8 }}>
-                      <input name="photoLink" type="url" required pattern="https://.*" placeholder="https://drive.google.com/file/d/…" style={{ flex: 1 }} />
-                      <button className="btn btn-secondary" disabled={busy}>
-                        Use link
-                      </button>
-                    </div>
-                  </form>
-                </div>
-              </details>
+                  />
+                </label>
+                <form
+                  className="field"
+                  onSubmit={(e) => {
+                    e.preventDefault();
+                    const input = e.currentTarget.elements.namedItem("photoLink") as HTMLInputElement;
+                    void run(async () => {
+                      await client!.presenceImageFromLink(input.value.trim());
+                      input.value = "";
+                    }, "Photo updated");
+                  }}
+                >
+                  <span>Or use a link (direct image, or Google Drive / Dropbox shared as “Anyone with the link”)</span>
+                  <div style={{ display: "flex", gap: 8 }}>
+                    <input name="photoLink" type="url" required pattern="https://.*" placeholder="https://drive.google.com/file/d/…" style={{ flex: 1 }} />
+                    <button className="btn btn-secondary" disabled={busy}>
+                      Use link
+                    </button>
+                  </div>
+                </form>
+              </div>
             </section>
 
             <form
@@ -317,14 +318,16 @@ export function Settings() {
                 )}
               </div>
               {google.data?.connected && (
-                <span className="sub">
-                  Screenshots go to a "CloudPilot" folder in your Drive, one subfolder per meeting (date · title). Move or rename it anywhere in Drive; new uploads follow it.{" "}
+                <>
+                  <span className="sub">
+                    Screenshots go to a folder per meeting, named with date, time and title. You can move or rename the “CloudPilot” folder anywhere in My Drive.
+                  </span>
                   {google.data.folderUrl && (
-                    <a href={google.data.folderUrl} target="_blank" rel="noopener noreferrer">
+                    <a className="btn btn-secondary" style={{ alignSelf: "flex-start" }} href={google.data.folderUrl} target="_blank" rel="noopener noreferrer">
                       Open folder in Drive
                     </a>
                   )}
-                </span>
+                </>
               )}
             </form>
 
@@ -425,6 +428,24 @@ export function Settings() {
                   </select>
                 </label>
               </div>
+            </section>
+
+            <section className="card">
+              <h2>Phone notifications</h2>
+              {(
+                [
+                  ["joined", "Bot joined a meeting"],
+                  ["waitingRoom", "Waiting to be admitted"],
+                  ["finished", "Meeting finished + notes sent"],
+                  ["aiActivity", "An AI started using the machine"],
+                  ["machineOn", "Machine still on (every 2 hours)"],
+                ] as const
+              ).map(([k, label]) => (
+                <div key={k} style={{ display: "flex", justifyContent: "space-between", alignItems: "center", gap: 12 }}>
+                  <span>{label}</span>
+                  <button className="switch" role="switch" aria-checked={s.notify[k]} aria-label={label} onClick={() => save({ notify: { ...s.notify, [k]: !s.notify[k] } })} />
+                </div>
+              ))}
             </section>
 
             <section className="card">

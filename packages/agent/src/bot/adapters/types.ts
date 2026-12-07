@@ -7,7 +7,6 @@ export interface AdapterContext {
   page: Page;
   x11: X11;
   guestName: string | null; // null → use the signed-in profile
-  startWithCamera: boolean;
 }
 
 /**
@@ -19,7 +18,7 @@ export interface MeetingAdapter {
   readonly name: string;
   /** Rewrite the invite URL into one that opens the in-browser client. */
   joinUrl(url: string): string;
-  /** Fill name, set camera/mic, click Join. */
+  /** Fill name, turn camera and mic off, click Join. The runner turns the camera on once it has something to show. */
   join(ctx: AdapterContext): Promise<void>;
   where(page: Page): Promise<Where>;
   participants(page: Page): Promise<number | null>;

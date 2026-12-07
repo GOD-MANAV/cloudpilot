@@ -1,3 +1,4 @@
+import { uptime } from "node:os";
 import { join } from "node:path";
 import type { Meeting } from "@cloudpilot/shared";
 import { randomBytes } from "node:crypto";
@@ -5,6 +6,7 @@ import { Accounts } from "./accounts.js";
 import { ActivityLog } from "./activity.js";
 import { missedWhileBusy } from "./bot/join-watch.js";
 import { BotRunner } from "./bot/runner.js";
+import { X11 } from "./bot/x11.js";
 import { loadConfig } from "./config.js";
 import { ControlLink } from "./control.js";
 import { Google } from "./delivery/google.js";
@@ -12,6 +14,7 @@ import { Delivery } from "./delivery/pipeline.js";
 import { IdleWatch } from "./idle.js";
 import { buildServer } from "./server.js";
 import { settingsFile } from "./settings.js";
+import { saveBeforeExit, within } from "./shutdown.js";
 
 const cfg = loadConfig();
 const settings = settingsFile(cfg.dataDir);
@@ -21,6 +24,8 @@ const idle = new IdleWatch(cfg.idleMinutes);
 // "Keep on" chosen before an agent restart (e.g. sudo cloudpilot-update) still holds;
 // the file lives in /run, which a machine reboot clears.
 idle.restoreKeepOn(join(process.env.XDG_RUNTIME_DIR ?? "/run/user/1000", "cloudpilot-keep-on"));
+const x11 = new X11(cfg.display);
+idle.pointer = () => x11.pointer();
 const bot = new BotRunner(cfg, idle, () => settings.read());
 const google = new Google(cfg.dataDir, cfg.fqdn, async () => (await settings.read()).google);
 const delivery = new Delivery(google, () => settings.read());
@@ -86,8 +91,11 @@ bot.on("notify", async (n) => {
   if (n.title === "In the waiting room" && !notify.waitingRoom) return;
   void push(n.title, n.body);
 });
+let lastPhase = bot.state.phase;
 bot.on("state", (s) => {
-  if (s.meetingId && s.phase === "in-meeting") void control.patchMeeting(s.meetingId, { status: "live" });
+  // Once per join: these are sent in order, and a pile of them would hold up "done".
+  if (s.meetingId && s.phase === "in-meeting" && lastPhase !== "in-meeting") void control.patchMeeting(s.meetingId, { status: "live" });
+  lastPhase = s.phase;
 });
 bot.on("finished", async (f) => {
   await control.patchMeeting(f.meeting.id, { status: f.outcome, note: f.note });
@@ -143,10 +151,20 @@ await syncLoop();
 setInterval(() => void syncLoop(), 30_000).unref();
 setInterval(async () => void delivery.prune(join(cfg.dataDir, "meetings"), (await settings.read()).pruneAfterDays), 6 * 3600_000).unref();
 
+// The machine costs money while it's on: say so every 2 hours, but not into a meeting.
+const hoursOn = () => Math.floor(uptime() / 7200) * 2;
+let remindedAt = hoursOn(); // restarting the agent must not repeat the last reminder
+setInterval(async () => {
+  const h = hoursOn();
+  if (h <= remindedAt || bot.busy) return;
+  remindedAt = h;
+  if ((await settings.read()).notify.machineOn) void push(`Machine on for ${h} hours`, "It's using your credit. If you're done, stop it in CloudPilot.");
+}, 60_000).unref();
+
 for (const sig of ["SIGTERM", "SIGINT"] as const)
   process.on(sig, async () => {
-    if (bot.busy) await bot.command({ type: "leave" }).catch(() => undefined);
-    await app.close();
+    await saveBeforeExit(bot, control);
+    await within(app.close(), 3000);
     process.exit(0);
   });
 

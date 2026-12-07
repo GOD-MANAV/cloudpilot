@@ -4,6 +4,9 @@ import { anyText, countFromLabel, firstVisible, type MeetingAdapter, type Where 
 
 const btn = (page: Page, name: RegExp) => page.getByRole("button", { name });
 
+/** "Stop Video" on the preview; some versions of the meeting toolbar say "stop my video". */
+const STOP_VIDEO = /stop (my )?video/i;
+
 /** Turn any Zoom invite (…/j/123?pwd=…) into the Zoom Web Client join URL. */
 export function zoomWebClientUrl(url: string): string {
   const u = new URL(url);
@@ -31,13 +34,11 @@ export const zoom: MeetingAdapter = {
         await name.fill(ctx.guestName ?? current ?? "CloudPilot");
       }
     }
-    // Pre-join: mute + camera per presence (buttons say "Mute"/"Stop Video" when on).
+    // Pre-join: mic and camera off (buttons say "Mute"/"Stop Video" when on).
     const mute = await firstVisible([btn(page, /^mute$/i)], 2000);
     await mute?.click().catch(() => undefined);
-    if (!ctx.startWithCamera) {
-      const stop = await firstVisible([btn(page, /stop video/i)], 1500);
-      await stop?.click().catch(() => undefined);
-    }
+    const stop = await firstVisible([btn(page, STOP_VIDEO)], 1500);
+    await stop?.click().catch(() => undefined);
     const join = await firstVisible([btn(page, /^join$/i), page.locator("button.preview-join-button")], 20_000);
     if (!join) throw new Error("Zoom: Join button not found (does the meeting need a passcode?)");
     await sleep(400);
@@ -62,8 +63,8 @@ export const zoom: MeetingAdapter = {
     return countFromLabel((await b?.innerText().catch(() => null)) ?? (await b?.getAttribute("aria-label")) ?? null);
   },
   async isCameraOn(page) {
-    if (await firstVisible([btn(page, /stop video/i)])) return true;
-    if (await firstVisible([btn(page, /start video/i)])) return false;
+    if (await firstVisible([btn(page, STOP_VIDEO)])) return true;
+    if (await firstVisible([btn(page, /start (my )?video/i)])) return false;
     return null;
   },
   async isMicOn(page) {

@@ -1,7 +1,19 @@
-import { VM_SIZES, type Meeting, type VmSize } from "@cloudpilot/shared";
+import { VM_SIZES, type AgentStatus, type Meeting, type VmSize } from "@cloudpilot/shared";
 import { useEffect, useState } from "react";
 import { useApi, useAction, usePoll } from "../api";
+import { Files } from "./Files";
 import { BotChip, Icon, PowerChip, fmtDay, fmtDuration, fmtTime } from "../ui";
+
+/** When the machine will stop by itself. Keep-on still ends after a while without use, unless Settings says Never. */
+function stopText({ shutdownInMinutes: min, keepOnForever, keepOnUntil }: AgentStatus["idle"]) {
+  const limits = "nightly stop (02:00) and the monthly budget limit still apply.";
+  if (keepOnForever) return min === null ? `Stays on, even when nobody uses it. The ${limits}` : `Kept on, but stops in ${min} min if nobody uses it. The ${limits}`;
+  if (keepOnUntil) {
+    const sooner = min !== null && Date.now() + min * 60_000 < Date.parse(keepOnUntil);
+    return `Kept on until ${fmtTime(keepOnUntil)}, ${sooner ? `but stops in ${min} min if nobody uses it` : "then stops itself when idle"}. The ${limits}`;
+  }
+  return min === null ? `Doesn't stop when idle. The safety stop in Settings, the ${limits}` : `Stops itself in ${min} min if nothing is happening.`;
+}
 
 export function Overview({ go }: { go: (r: string) => void }) {
   const { client } = useApi();
@@ -66,7 +78,7 @@ export function Overview({ go }: { go: (r: string) => void }) {
                   if (hours === null) return;
                   void run(
                     async () => (await client!.keepOn(hours), agent.reload()),
-                    hours === "forever" ? "Stays on until you press Stop" : hours === 0 ? "Keep-on cancelled" : `Kept on for ${hours} h`,
+                    hours === "forever" ? "Kept on with no end time" : hours === 0 ? "Keep-on cancelled" : `Kept on for ${hours} h`,
                   );
                 }}
               >
@@ -78,7 +90,7 @@ export function Overview({ go }: { go: (r: string) => void }) {
                 <option value="3">3 hours</option>
                 <option value="6">6 hours</option>
                 <option value="custom">Custom…</option>
-                <option value="forever">Until I stop it</option>
+                <option value="forever">No end time</option>
                 {(agent.data?.idle.keepOnUntil || agent.data?.idle.keepOnForever) && <option value="0">Cancel keep-on</option>}
               </select>
               <button className="btn btn-danger" disabled={busy} onClick={() => run(async () => (await client!.vmStop(), vm.reload()), "Stopping…")}>
@@ -100,15 +112,7 @@ export function Overview({ go }: { go: (r: string) => void }) {
           <PowerChip power={vm.data?.power} />
           <span className="sub">
             {vm.data?.power === "running"
-              ? `On for ${fmtDuration(vm.data.since)}${
-                  agent.data?.idle.keepOnForever
-                    ? " · stays on until you press Stop"
-                    : agent.data?.idle.keepOnUntil
-                      ? ` · kept on until ${fmtTime(agent.data.idle.keepOnUntil)}`
-                      : agent.data?.idle.shutdownInMinutes != null
-                        ? ` · stops in ${agent.data.idle.shutdownInMinutes} min if idle`
-                        : ""
-                }`
+              ? `On for ${fmtDuration(vm.data.since)}.${agent.data ? ` ${stopText(agent.data.idle)}` : ""}`
               : "Costs nothing while stopped (just the disk)."}
           </span>
           {vm.data?.power === "running" && !running && (
@@ -162,6 +166,7 @@ export function Overview({ go }: { go: (r: string) => void }) {
           <div className="empty">No upcoming meetings. Add one or import your calendar.</div>
         )}
       </section>
+      {running && <Files />}
     </>
   );
 }

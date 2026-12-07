@@ -1,3 +1,4 @@
+import { useHeaderHeight } from "expo-router/react-navigation";
 import { useEffect, useRef, useState } from "react";
 import { ActivityIndicator, KeyboardAvoidingView, ScrollView, View } from "react-native";
 import { WebView } from "react-native-webview";
@@ -39,6 +40,7 @@ const KEYS: [string, string][] = [
 ];
 
 export default function Terminal() {
+  const headerHeight = useHeaderHeight();
   const { client, c } = useSession();
   const [url, setUrl] = useState<string | null>(null);
   const [error, setError] = useState<string | null>(null);
@@ -66,7 +68,7 @@ export default function Terminal() {
     );
 
   return (
-    <KeyboardAvoidingView behavior="height" style={{ flex: 1, backgroundColor: "#05070f" }}>
+    <KeyboardAvoidingView behavior="padding" keyboardVerticalOffset={headerHeight} style={{ flex: 1, backgroundColor: "#05070f" }}>
       <View key={gen} style={{ flex: 1 }}>
         <WebView ref={web as never} source={{ html: html(url) }} originWhitelist={["*"]} style={{ flex: 1, backgroundColor: "#05070f" }} keyboardDisplayRequiresUserAction={false} />
       </View>

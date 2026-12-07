@@ -15,3 +15,5 @@ local.settings.json
 dist-bundle/
 apps/mobile/android/
 apps/mobile/ios/
+CLAUDE.local.md
+.claude/

@@ -5,7 +5,7 @@ import { promisify } from "node:util";
 const exec = promisify(execFile);
 
 /**
- * Tracks activity (API calls, terminal/MCP sessions, meetings, CPU load) and
+ * Tracks activity (actions, terminal use, AI commands, the desktop's mouse, meetings, CPU load) and
  * deallocates the VM through its managed identity once idle for long enough.
  */
 export class IdleWatch {
@@ -25,7 +25,7 @@ export class IdleWatch {
     this.lastActivity = Date.now();
   }
 
-  /** Prevent idling while something is running (e.g. a meeting, a terminal). Returns a release fn. */
+  /** Prevent idling while something is running (e.g. a meeting, an AI command). Returns a release fn. */
   hold(reason: string): () => void {
     this.holds.set(reason, (this.holds.get(reason) ?? 0) + 1);
     let released = false;
@@ -59,9 +59,18 @@ export class IdleWatch {
    */
   keepOnIdleMinutes = 60;
 
+  /**
+   * Where the desktop's mouse pointer is. A live desktop open in a browser tab talks to the
+   * desktop directly, so a pointer that moved since the last check is the only sign of its user.
+   */
+  pointer: () => Promise<string | null> = async () => null;
+  private lastPointer: string | null = null;
+
   /** Exposed for tests. */
   async check(now = Date.now()): Promise<boolean> {
-    if (this.holds.size > 0) return false;
+    const at = await this.pointer().catch(() => null);
+    if (at && this.lastPointer && at !== this.lastPointer) this.lastActivity = now;
+    this.lastPointer = at ?? this.lastPointer;
     const keptOn = now < this.keepOnUntil;
     const limit = keptOn ? this.keepOnIdleMinutes : this.idleMinutes;
     if (limit <= 0) return false;
@@ -71,6 +80,7 @@ export class IdleWatch {
       return false;
     }
     if (now - this.lastActivity < limit * 60_000) return false;
+    if (this.holds.size > 0) return false; // checked last, so a meeting that started during the waits above counts
     await this.onIdle();
     return true;
   }

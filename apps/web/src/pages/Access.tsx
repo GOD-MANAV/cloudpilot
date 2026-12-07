@@ -46,6 +46,14 @@ export function Access() {
   // A stopped machine can't answer MCP, so starting goes through the always-on control service.
   const startCmd = created ? `curl -sS -X POST ${session?.controlUrl}/vm/start -H "Authorization: Bearer ${created}" -H "Content-Type: application/json" -d "{}"` : "";
 
+  // An AI uses Start/stop through the MCP tools, so a link never gets Start/stop alone.
+  const toggleScope = (id: TokenScope) =>
+    setScopes(
+      scopes.includes(id)
+        ? scopes.filter((x) => x !== id && !(id === "mcp" && x === "machine"))
+        : [...new Set<TokenScope>([...scopes, id, ...(id === "machine" ? (["mcp"] as const) : [])])],
+    );
+
   return (
     <>
       <header className="page-head">
@@ -85,13 +93,14 @@ export function Access() {
                 aria-pressed={on}
                 title={s.hint}
                 className={`btn btn-sm ${on ? "btn-primary" : "btn-secondary"}`}
-                onClick={() => setScopes(on ? scopes.filter((x) => x !== s.id) : [...scopes, s.id])}
+                onClick={() => toggleScope(s.id)}
               >
                 {s.label}
               </button>
             );
           })}
         </fieldset>
+        {scopes.includes("machine") && <span className="sub">Start / stop needs MCP tools, so both are on.</span>}
         <div style={{ display: "flex", gap: 10, flexWrap: "wrap", alignItems: "center" }}>
           <div className="seg" role="radiogroup" aria-label="Expires after">
             {TTLS.map((t) => (

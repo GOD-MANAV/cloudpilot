@@ -74,12 +74,27 @@ export class ControlLink {
     return r;
   }
 
-  async patchMeeting(id: string, patch: Partial<Pick<Meeting, "status" | "note">>) {
-    try {
-      await this.call(`/meetings/${encodeURIComponent(id)}`, { method: "PATCH", body: JSON.stringify(patch) });
-    } catch (e) {
-      console.warn("patchMeeting failed", e);
-    }
+  /** A meeting by id, also one that is over (sync only lists current and upcoming ones). */
+  async findMeeting(id: string): Promise<Meeting | undefined> {
+    const all = (await this.call("/meetings").catch(() => this.meetings)) as Meeting[];
+    return all.find((m) => m.id === id);
+  }
+
+  /** Meeting updates go out one after another, so a slow "live" can't arrive after "done". */
+  private updates: Promise<void> = Promise.resolve();
+  patchMeeting(id: string, patch: Partial<Pick<Meeting, "status" | "note">>): Promise<void> {
+    return (this.updates = this.updates.then(async () => {
+      try {
+        await this.call(`/meetings/${encodeURIComponent(id)}`, { method: "PATCH", body: JSON.stringify(patch) });
+      } catch (e) {
+        console.warn("patchMeeting failed", e);
+      }
+    }));
+  }
+
+  /** Resolves once every meeting update so far was sent (or failed). */
+  updatesSent(): Promise<void> {
+    return this.updates;
   }
 
   isRevoked(id: string): boolean {

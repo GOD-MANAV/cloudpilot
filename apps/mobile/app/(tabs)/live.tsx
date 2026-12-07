@@ -191,7 +191,7 @@ export default function Live() {
             label="Go live from this phone"
             disabled={!inMeeting}
             busy={busy}
-            onPress={() => run(async () => setLive(await startLive(await client!.agentLink("/live", true))))}
+            onPress={() => run(async () => setLive(await startLive(await client!.agentLink("/live", true), () => setLive(null))))}
           />
         )}
         <T v="sub">

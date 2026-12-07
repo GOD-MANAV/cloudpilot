@@ -1,13 +1,12 @@
-import { VM_SIZES, type VmSize } from "@cloudpilot/shared";
+import { VM_SIZES, type AgentStatus, type VmSize } from "@cloudpilot/shared";
 import { router } from "expo-router";
 import { useEffect, useState } from "react";
 import { Alert, Pressable, RefreshControl, ScrollView, TextInput, View } from "react-native";
-import { SafeAreaView } from "react-native-safe-area-context";
 import { useAction, usePoll } from "../../src/hooks";
 import { Cols, MaxWidth } from "../../src/layout";
 import { registerPush } from "../../src/push";
 import { useSession } from "../../src/session";
-import { BotChip, Btn, Card, Chip, Empty, ErrorText, F, Icon, Logo, PowerChip, T, fmtDay, fmtDuration, fmtTime } from "../../src/ui";
+import { BotChip, Btn, Card, Chip, Empty, ErrorText, F, Icon, KeyboardSafeArea, Logo, PowerChip, T, fmtDay, fmtDuration, fmtTime } from "../../src/ui";
 
 /** Friendly names for the regions bootstrap.sh picks from; anything else shows as-is. */
 const REGIONS: Record<string, string> = {
@@ -24,6 +23,17 @@ const REGIONS: Record<string, string> = {
   westeurope: "West Europe",
 };
 const regionName = (r: string) => REGIONS[r] ?? r;
+
+/** When the machine will stop by itself. Keep-on still ends after a while without use, unless Settings says Never. */
+function stopText({ shutdownInMinutes: min, keepOnForever, keepOnUntil }: AgentStatus["idle"]) {
+  const limits = "nightly stop (02:00) and the monthly budget limit still apply.";
+  if (keepOnForever) return min === null ? `Stays on, even when nobody uses it. The ${limits}` : `Kept on, but stops in ${min} min if nobody uses it. The ${limits}`;
+  if (keepOnUntil) {
+    const sooner = min !== null && Date.now() + min * 60_000 < Date.parse(keepOnUntil);
+    return `Kept on until ${fmtTime(keepOnUntil)}, ${sooner ? `but stops in ${min} min if nobody uses it` : "then stops itself when idle"}. The ${limits}`;
+  }
+  return min === null ? `Doesn't stop when idle. The safety stop in Settings, the ${limits}` : `Stops itself in ${min} min if nothing is happening.`;
+}
 
 function Stat({ label, value }: { label: string; value: string }) {
   const { c } = useSession();
@@ -111,9 +121,10 @@ export default function Home() {
         );
 
   return (
-    <SafeAreaView edges={["top"]} style={{ flex: 1, backgroundColor: c.bg }}>
+    <KeyboardSafeArea>
       <ScrollView
         contentContainerStyle={{ padding: 20, paddingBottom: 40 }}
+        keyboardShouldPersistTaps="handled"
         refreshControl={<RefreshControl refreshing={vm.loading && !vm.data} onRefresh={() => (vm.reload(), usage.reload(), meetings.reload())} tintColor={c.accentText} />}
       >
         <MaxWidth>
@@ -152,13 +163,7 @@ export default function Home() {
                     </T>
                   ) : (
                     <T v="sub">
-                      {agent.data?.idle.keepOnForever
-                        ? "Stays on until you press Stop (the monthly budget limit still applies)."
-                        : agent.data?.idle.keepOnUntil
-                          ? `Kept on until ${fmtTime(agent.data.idle.keepOnUntil)}, then stops itself when idle.`
-                          : agent.data?.idle.shutdownInMinutes != null
-                            ? `Stops itself in ${agent.data.idle.shutdownInMinutes} min if nothing is happening.`
-                            : "Starting services… (about 1–2 minutes)"}
+                      {agent.data ? stopText(agent.data.idle) : "Starting services… (about 1–2 minutes)"}
                     </T>
                   )}
                   <View style={{ flexDirection: "row", gap: 8 }}>
@@ -171,7 +176,7 @@ export default function Home() {
                         {([1, 2, 3, 6] as const).map((h) => (
                           <Btn key={h} small kind="secondary" label={`${h} h`} onPress={() => keep(h)} />
                         ))}
-                        <Btn small kind="secondary" label="Until I stop it" onPress={() => keep("forever")} />
+                        <Btn small kind="secondary" label="No end time" onPress={() => keep("forever")} />
                         {(agent.data?.idle.keepOnUntil || agent.data?.idle.keepOnForever) && <Btn small kind="ghost" label="Cancel keep-on" onPress={() => keep(0)} />}
                       </View>
                       <View style={{ flexDirection: "row", gap: 8, alignItems: "center" }}>
@@ -198,8 +203,8 @@ export default function Home() {
             </Card>
 
             <Card>
-              <View style={{ flexDirection: "row", justifyContent: "space-between" }}>
-                <T v="label">{next ? `Next · ${fmtDay(next.startAt)}` : "Next meeting"}</T>
+              <View style={{ flexDirection: "row", gap: 8 }}>
+                <T v="label" style={{ flex: 1 }}>{next ? `Next · ${fmtDay(next.startAt)}` : "Next meeting"}</T>
                 {next && <T v="sub" color={next.autoJoin ? c.okText : c.textSubtle}>{next.autoJoin ? "Auto-join on" : "Auto-join off"}</T>}
               </View>
               {next ? (
@@ -227,13 +232,14 @@ export default function Home() {
           <View style={{ flexDirection: "row", gap: 8 }}>
             <Quick icon="monitor" label="Desktop" onPress={needsAgent(() => router.push("/desktop"))} />
             <Quick icon="terminal" label="Terminal" onPress={needsAgent(() => router.push("/terminal"))} />
+            <Quick icon="file" label="Files" onPress={needsAgent(() => router.push("/files"))} />
             <Quick icon="link" label="AI links" onPress={() => router.push("/ai")} />
             <Quick icon="image" label="Notes" onPress={() => router.push("/notes")} />
           </View>
 
           <Card style={{ gap: 8 }}>
-            <View style={{ flexDirection: "row", justifyContent: "space-between" }}>
-              <T v="sub" color={c.textMuted}>
+            <View style={{ flexDirection: "row", gap: 8 }}>
+              <T v="sub" color={c.textMuted} style={{ flex: 1 }}>
                 {u ? `${new Date().toLocaleString([], { month: "long" })} · $${u.monthToDateUsd.toFixed(2)} of $${u.budgetUsd}` : "Usage…"}
               </T>
               <T style={{ fontFamily: F.semi }}>{hoursLeft != null ? `≈ ${Math.floor(hoursLeft)} h left` : ""}</T>
@@ -245,6 +251,6 @@ export default function Home() {
           </Card>
         </MaxWidth>
       </ScrollView>
-    </SafeAreaView>
+    </KeyboardSafeArea>
   );
 }

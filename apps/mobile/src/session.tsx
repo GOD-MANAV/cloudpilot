@@ -14,11 +14,14 @@ interface Prefs {
   biometricLock: boolean;
   /** Look for a newer app build on launch and every 6 hours. */
   autoUpdateCheck: boolean;
+  /** Live desktop's trackpad. */
+  pointerSpeed: "Slow" | "Normal" | "Fast";
+  reverseScroll: boolean;
 }
 
 const SESSION_KEY = "cp.session";
 const PREFS_KEY = "cp.prefs";
-const DEFAULT_PREFS: Prefs = { theme: "system", accent: "#6553F5", biometricLock: true, autoUpdateCheck: true };
+const DEFAULT_PREFS: Prefs = { theme: "system", accent: "#6553F5", biometricLock: true, autoUpdateCheck: true, pointerSpeed: "Normal", reverseScroll: false };
 
 interface Ctx {
   ready: boolean;

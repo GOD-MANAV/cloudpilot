@@ -52,11 +52,12 @@ export class AzureVmController implements VmController {
     const power = mapPowerState(statuses.map((s) => s.code));
     const powerStatus = statuses.find((s) => s.code?.startsWith("PowerState/"));
     let publicIp: string | null = null;
-    let fqdn: string | null = null;
+    // The name comes back with every start, so it's known while the machine (and its IP) is off.
+    let fqdn = `${this.cfg.dnsLabel}.${this.cfg.location}.cloudapp.azure.com`;
     try {
       const pip = await this.network.publicIPAddresses.get(rg, this.cfg.pipName);
       publicIp = pip.ipAddress ?? null;
-      fqdn = pip.dnsSettings?.fqdn ?? null;
+      fqdn = pip.dnsSettings?.fqdn ?? fqdn;
     } catch {
       /* no IP while stopped */
     }

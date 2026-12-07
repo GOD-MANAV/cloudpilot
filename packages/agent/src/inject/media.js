@@ -94,6 +94,10 @@
     get mode() {
       return mode;
     },
+    /** Is the phone connected? Also true while the photo is shown instead of its camera. */
+    get live() {
+      return !!pc;
+    },
     setMode(m) {
       mode = m === "live" || m === "image" ? m : "off";
       return mode;
@@ -102,7 +106,7 @@
       ensure();
       const img = new Image();
       img.src = dataUrl;
-      await img.decode().catch(() => {});
+      await img.decode(); // a picture that can't be read must fail here, not show as a dark frame
       image = img;
     },
     /** Accept a non-trickle SDP offer from the phone; returns the answer SDP. */

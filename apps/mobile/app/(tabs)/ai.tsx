@@ -3,11 +3,10 @@ import * as Clipboard from "expo-clipboard";
 import { router, useFocusEffect } from "expo-router";
 import { useCallback, useState } from "react";
 import { Alert, Pressable, ScrollView, Share, TextInput, View } from "react-native";
-import { SafeAreaView } from "react-native-safe-area-context";
 import { useAction, usePoll } from "../../src/hooks";
 import { Cols, MaxWidth } from "../../src/layout";
 import { useSession } from "../../src/session";
-import { Btn, Card, Chip, Empty, F, Icon, Seg, T } from "../../src/ui";
+import { Btn, Card, Chip, Empty, F, Icon, KeyboardSafeArea, Seg, T } from "../../src/ui";
 
 const SCOPES: { id: TokenScope; label: string }[] = [
   { id: "mcp", label: "MCP tools" },
@@ -195,6 +194,14 @@ export default function Ai() {
   const devices = active.filter((t) => t.id.startsWith("dev_"));
   const links = active.filter((t) => !t.id.startsWith("dev_"));
 
+  // An AI uses Start/stop through the MCP tools, so a link never gets Start/stop alone.
+  const toggleScope = (id: TokenScope) =>
+    setScopes(
+      scopes.includes(id)
+        ? scopes.filter((x) => x !== id && !(id === "mcp" && x === "machine"))
+        : [...new Set<TokenScope>([...scopes, id, ...(id === "machine" ? (["mcp"] as const) : [])])],
+    );
+
   const tokenRow = (t: AccessTokenInfo) => (
     <View key={t.id} style={{ flexDirection: "row", alignItems: "center", gap: 10, borderTopWidth: 1, borderTopColor: c.surface2, paddingTop: 10 }}>
       <View style={{ flex: 1 }}>
@@ -208,7 +215,7 @@ export default function Ai() {
   );
 
   return (
-    <SafeAreaView edges={["top"]} style={{ flex: 1, backgroundColor: c.bg }}>
+    <KeyboardSafeArea>
       <ScrollView contentContainerStyle={{ padding: 20, paddingBottom: 40 }} keyboardShouldPersistTaps="handled">
         <MaxWidth>
           <T v="h1">AI access</T>
@@ -226,9 +233,10 @@ export default function Ai() {
                 <View style={{ flexDirection: "row", flexWrap: "wrap", gap: 6 }}>
                   {SCOPES.map((s) => {
                     const on = scopes.includes(s.id);
-                    return <Btn key={s.id} small kind={on ? "primary" : "secondary"} label={s.label} onPress={() => setScopes(on ? scopes.filter((x) => x !== s.id) : [...scopes, s.id])} />;
+                    return <Btn key={s.id} small kind={on ? "primary" : "secondary"} label={s.label} onPress={() => toggleScope(s.id)} />;
                   })}
                 </View>
+                {scopes.includes("machine") && <T v="sub">Start/stop needs MCP tools, so both are on.</T>}
                 <Seg
                   value={ttl}
                   onChange={setTtl}
@@ -274,9 +282,9 @@ export default function Ai() {
                   <View style={{ gap: 8, backgroundColor: c.bg, borderRadius: 14, padding: 12 }}>
                     <T v="label">Shown once</T>
                     <T v="mono">{cmd}</T>
-                    <View style={{ flexDirection: "row", gap: 8 }}>
-                      <Btn style={{ flex: 1 }} small kind="secondary" icon="copy" label="Copy command" onPress={() => void Clipboard.setStringAsync(cmd)} />
-                      <Btn style={{ flex: 1 }} small kind="secondary" icon="link" label="Share URL" onPress={() => void Share.share({ message: `https://${fqdn}/mcp/${created}` })} />
+                    <View style={{ flexDirection: "row", flexWrap: "wrap", gap: 8 }}>
+                      <Btn style={{ flexGrow: 1 }} small kind="secondary" icon="copy" label="Copy command" onPress={() => void Clipboard.setStringAsync(cmd)} />
+                      <Btn style={{ flexGrow: 1 }} small kind="secondary" icon="link" label="Share URL" onPress={() => void Share.share({ message: `https://${fqdn}/mcp/${created}` })} />
                     </View>
                     {createdCanStart && (
                       <>
@@ -305,6 +313,6 @@ export default function Ai() {
           </View>
         </MaxWidth>
       </ScrollView>
-    </SafeAreaView>
+    </KeyboardSafeArea>
   );
 }

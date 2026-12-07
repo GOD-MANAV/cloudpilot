@@ -33,13 +33,11 @@ export const meet: MeetingAdapter = {
         await x11.type(ctx.guestName);
       }
     }
-    // Pre-join toggles: mic always off; camera per presence.
+    // Pre-join toggles: mic and camera off.
     const micOff = await firstVisible([btn(page, /turn off microphone/i)], 3000);
     if (micOff) await micOff.click().catch(() => undefined);
-    if (!ctx.startWithCamera) {
-      const camOff = await firstVisible([btn(page, /turn off camera/i)], 1500);
-      if (camOff) await camOff.click().catch(() => undefined);
-    }
+    const camOff = await firstVisible([btn(page, /turn off camera/i)], 1500);
+    if (camOff) await camOff.click().catch(() => undefined);
     const join = await firstVisible(
       [btn(page, /^join now$/i), btn(page, /^ask to join$/i), btn(page, /^join$/i), btn(page, /switch here/i)],
       30_000,
