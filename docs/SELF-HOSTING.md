@@ -123,6 +123,7 @@ Revoke a link at any time. Revocation reaches the VM within 30 seconds.
   - every night at 02:00,
   - when the monthly budget is used up (never during a meeting).
 - While it's off you pay only for its disk (about $2.40 a month) and pennies for the control plane.
+- **Credit left:** Microsoft doesn't let apps read a student balance. Copy it once from [its balance page](https://www.microsoftazuresponsorships.com/Balance) into *Settings → Azure credit left*. CloudPilot counts down from there every 5 minutes, and *History* shows the cost per day (UTC). It's an estimate of what CloudPilot itself costs; correct the amount whenever you like.
 - **Reminder:** you get a notification every 2 hours the machine has been on (*Settings → Notifications*).
 - **Live desktop:** the phone works as a trackpad. Tap **?** on that screen for all gestures. *Keyboard* types straight onto the desktop, and *Copy* and *Paste* share text with your phone.
 - **Files:** *Home → Files* sends files from your phone to the desktop's Downloads folder, and saves files from there to your phone. On the website it's on the Overview page.

@@ -1,6 +1,8 @@
 import { describe, expect, it } from "vitest";
 import { z } from "zod";
 import {
+  formatUsd,
+  parseUsd,
   ControlSettings,
   Meeting,
   MeetingInput,
@@ -199,5 +201,13 @@ describe("MeetingInput", () => {
         presence: "recorded-video",
       }),
     ).toThrow();
+  });
+});
+
+describe("money", () => {
+  it("reads amounts the way people type them", () => {
+    expect(["62.10", "$62.10", " 62 ", "1,062.50", "$1,000,000"].map(parseUsd)).toEqual([62.1, 62.1, 62, 1062.5, 1000000]);
+    expect(["", "62,10", "-5", "abc", "1.2.3", "."].map(parseUsd)).toEqual([null, null, null, null, null, null]);
+    expect([0, 0.004, 62.1].map(formatUsd)).toEqual(["$0.00", "<$0.01", "$62.10"]);
   });
 });

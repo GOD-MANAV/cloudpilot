@@ -6,6 +6,7 @@ import QRCode from "qrcode";
 import { useEffect, useState, type ReactNode } from "react";
 import { Alert, Linking, Pressable, ScrollView, StyleSheet, TextInput, View, type TextInputProps } from "react-native";
 import { SvgXml } from "react-native-svg";
+import { CreditCard } from "../src/credit";
 import { useAction, usePoll } from "../src/hooks";
 import { Cols, MaxWidth } from "../src/layout";
 import { useSession } from "../src/session";
@@ -241,6 +242,10 @@ export default function Settings() {
           </View>
           <Cols gap={28}>
             <View style={{ gap: 28 }}>
+              <Section title="Money">
+                <CreditCard />
+              </Section>
+
               <Section title="Machine">
                 <Group title="Turning on and off">
                   {cs.data && (

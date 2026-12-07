@@ -91,6 +91,23 @@ export const UsageSummary = z.object({
 });
 export type UsageSummary = z.infer<typeof UsageSummary>;
 
+/** What's left of the Azure credit: the balance the owner typed in, minus what CloudPilot has cost since. */
+export const Credit = z.object({ leftUsd: z.number().nullable(), setAt: z.string().nullable() });
+export type Credit = z.infer<typeof Credit>;
+
+/** One month of costs, newest day first. Days are UTC, as Azure bills them. */
+export const CostMonth = z.object({
+  month: z.string(),
+  usd: z.number(),
+  hours: z.number(),
+  days: z.array(z.object({ date: z.string(), usd: z.number(), hours: z.number() })),
+  /** From before costs were kept per day. */
+  undatedUsd: z.number(),
+  /** The month before this one, if there's anything in it. */
+  earlier: z.string().nullable(),
+});
+export type CostMonth = z.infer<typeof CostMonth>;
+
 /* ----------------------------------------------------------------------------
  * Meetings
  * ------------------------------------------------------------------------- */

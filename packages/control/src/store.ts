@@ -6,6 +6,10 @@ export interface UsageMonth {
   hours: number;
   usd: number;
   lastSampleAt: string | null;
+  /** The disk and this control plane, which cost a little all the time. Not part of the budget guard's `usd`. */
+  fixedUsd?: number;
+  /** Per UTC day ("2026-12-07"), fixed costs included. */
+  days?: Record<string, { hours: number; usd: number }>;
 }
 
 /** Persistence used by the control plane. Table Storage in Azure, memory in tests. */

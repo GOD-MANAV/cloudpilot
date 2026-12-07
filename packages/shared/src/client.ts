@@ -2,6 +2,8 @@ import { z } from "zod";
 import {
   AccessTokenInfo,
   BotState,
+  CostMonth,
+  Credit,
   Meeting,
   Screenshot,
   UsageSummary,
@@ -232,6 +234,17 @@ export class CloudPilotClient {
   }
   usage() {
     return this.ctl(UsageSummary, "/usage");
+  }
+  credit() {
+    return this.ctl(Credit, "/credit");
+  }
+  /** Tell CloudPilot the balance Microsoft shows now; it counts down from there. */
+  setCredit(leftUsd: number) {
+    return this.ctl(Credit, "/credit", { method: "PUT", body: JSON.stringify({ leftUsd }) });
+  }
+  /** Costs of one month ("2026-12"), or of this month. */
+  costs(month = new Date().toISOString().slice(0, 7)) {
+    return this.ctl(CostMonth, `/credit/${month}`);
   }
 
   /* ---------------- meetings (control plane, so they can be scheduled while VM is off) ---------------- */

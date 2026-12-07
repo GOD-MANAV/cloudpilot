@@ -63,6 +63,14 @@ export function hoursLeftAt(size: string, usage: { budgetUsd: number; monthToDat
   return Math.max(0, usage.budgetUsd - usage.monthToDateUsd) / (s.usdPerHour + PUBLIC_IP_USD_PER_HOUR);
 }
 
+export const formatUsd = (n: number) => (n > 0 && n < 0.01 ? "<$0.01" : `$${n.toFixed(2)}`);
+
+/** "$62.10" or "1,062.10" → a number; null when it isn't an amount of money. */
+export function parseUsd(text: string): number | null {
+  const t = text.replace(/[$\s]|,(?=\d{3}(?!\d))/g, "");
+  return /^\d+(\.\d+)?$/.test(t) ? Number(t) : null;
+}
+
 /** 64-bit difference hash (dHash) from a 9x8 grayscale buffer → hex string. */
 export function dHashFromGray9x8(gray: ArrayLike<number>): string {
   if (gray.length !== 72) throw new Error("dHash expects 9x8 = 72 grayscale pixels");

@@ -48,6 +48,9 @@ Android app / website ──► control plane (Azure Function, always on) ──
 - **Stop.** Four independent ways: Stop in the app; the agent's idle stop (20 min, 60 min while "Keep on", both can be changed);
   `tick()` in the control plane every 5 minutes (budget guard, safety stop after 8 h); Azure's nightly stop at 02:00.
   The budget guard and safety stop never cut off a running meeting.
+- **Credit.** Microsoft has no way to read an Azure for Students balance (Cost Management doesn't support the offer either). The owner types it in once
+  (Settings, `PUT /credit`) and `tick()` counts down from there: machine, IP, disk, control plane, per UTC day. Older months load one at a time (`GET /credit/2026-12`).
+  An estimate that costs nothing extra; the budget guard still uses only the machine's own cost.
 - **Meeting.** Added by hand, or from calendar (ICS) links read once an hour, 14 days ahead. Only auto-join (or "Join now") starts the
   machine, 8 minutes early. `runner.ts` opens Chrome with Playwright, an adapter (Teams, Zoom, Meet) joins, `shots.ts` takes
   screenshots (random times and slide changes), `recorder.ts` records. Afterwards `delivery/` sends it to Drive
@@ -64,6 +67,7 @@ Android app / website ──► control plane (Azure Function, always on) ──
 | To change | File |
 |---|---|
 | Start/stop rules, budget, meetings, calendars, tokens, sign-in | `packages/control/src/app.ts` (Azure calls: `azure.ts`, storage: `store.ts`) |
+| Credit left and cost history in Settings | `packages/control/src/app.ts` (`credit`, `costMonth`, `tick`), `apps/*/src/credit.tsx` |
 | What counts as use, idle stop | `packages/agent/src/idle.ts`, `server.ts` |
 | VM API and who may call what | `packages/agent/src/server.ts` (`guard("scope")`) |
 | Startup, sync loop, notifications | `packages/agent/src/main.ts` |

@@ -1,5 +1,6 @@
 import {
   CreateTokenInput,
+  FIXED_MONTHLY_USD,
   Meeting,
   MeetingInput,
   PUBLIC_IP_USD_PER_HOUR,
@@ -20,6 +21,8 @@ import {
   totpStep,
   type AccessTokenInfo,
   type AuthResult,
+  type CostMonth,
+  type Credit,
   type IcsEvent,
   type TokenScope,
   type UsageSummary,
@@ -94,6 +97,9 @@ const ICS_AHEAD_MS = 14 * 24 * 3600_000;
 const JOIN_NOW_MS = 15 * 60_000;
 const joinPending = (m: Meeting, t: number) => !!m.joinNowAt && t - Date.parse(m.joinNowAt) < JOIN_NOW_MS;
 const monthOf =(d: Date) => d.toISOString().slice(0, 7);
+/** The month `n` after (or before) "2026-12". */
+const addMonths = (month: string, n: number) => monthOf(new Date(Date.UTC(Number(month.slice(0, 4)), Number(month.slice(5)) - 1 + n, 1)));
+const FIXED_USD_PER_HOUR = Object.values(FIXED_MONTHLY_USD).reduce((a, b) => a + b, 0) / 730;
 
 /** Meetings the VM should be on for, right now. */
 export function dueMeetings(meetings: Meeting[], now: Date, prejoinMinutes: number): Meeting[] {
@@ -177,6 +183,39 @@ export function createApp(deps: AppDeps) {
       monthToDateUsd: round(u.usd),
       budgetUsd: deps.budgetUsd,
       projectedUsd: round((u.usd / Math.max(dayOfMonth, 1)) * daysInMonth),
+    };
+  }
+
+  /** Everything counted from the start of `month` until now. */
+  async function costSince(month: string): Promise<number> {
+    let usd = 0;
+    for (let m = month; m <= monthOf(now()); m = addMonths(m, 1)) {
+      const u = await store.getUsage(m);
+      usd += u.usd + (u.fixedUsd ?? 0);
+    }
+    return usd;
+  }
+
+  /** Microsoft has no way to read a student balance, so the owner gives it once and we count down from there. */
+  async function credit(): Promise<Credit> {
+    const saved = JSON.parse((await store.getFlag("credit")) ?? "null") as { leftUsd: number; setAt: string; counted: number } | null;
+    if (!saved) return { leftUsd: null, setAt: null };
+    const spent = (await costSince(monthOf(new Date(saved.setAt)))) - saved.counted;
+    return { leftUsd: Math.max(0, saved.leftUsd - spent), setAt: saved.setAt };
+  }
+
+  async function costMonth(month: string): Promise<CostMonth> {
+    const u = await store.getUsage(month);
+    const usd = u.usd + (u.fixedUsd ?? 0);
+    const days = Object.entries(u.days ?? {}).map(([date, d]) => ({ date, ...d }));
+    const before = addMonths(month, -1);
+    return {
+      month,
+      usd,
+      hours: u.hours,
+      days: days.sort((a, b) => b.date.localeCompare(a.date)),
+      undatedUsd: Math.max(0, usd - days.reduce((sum, d) => sum + d.usd, 0)),
+      earlier: (await store.getUsage(before)).lastSampleAt ? before : null,
     };
   }
 
@@ -378,6 +417,16 @@ export function createApp(deps: AppDeps) {
     if (method === "GET" && path === "/usage") {
       need(a, "machine");
       return ok(await usage());
+    }
+    if (seg[0] === "credit") {
+      need(a, "owner");
+      if (method === "GET" && seg.length === 1) return ok(await credit());
+      if (method === "PUT" && seg.length === 1) {
+        const { leftUsd } = z.object({ leftUsd: z.number().min(0).max(1_000_000) }).parse(req.body);
+        await store.setFlag("credit", JSON.stringify({ leftUsd, setAt: now().toISOString(), counted: await costSince(monthOf(now())) }));
+        return ok(await credit());
+      }
+      if (method === "GET" && seg.length === 2 && /^20\d\d-(0[1-9]|1[0-2])$/.test(seg[1]!)) return ok(await costMonth(seg[1]!));
     }
     if (method === "POST" && path === "/budget/override") {
       need(a, "owner");
@@ -720,12 +769,18 @@ export function createApp(deps: AppDeps) {
 
     // 1. usage metering
     const u = await store.getUsage(monthOf(d));
+    const since = Math.max(0, d.getTime() - (u.lastSampleAt ? Date.parse(u.lastSampleAt) : d.getTime() - 5 * 60_000));
+    const fixed = (since / 3600_000) * FIXED_USD_PER_HOUR;
+    u.fixedUsd = (u.fixedUsd ?? 0) + fixed;
+    const day = ((u.days ??= {})[d.toISOString().slice(0, 10)] ??= { hours: 0, usd: 0 });
+    day.usd += fixed;
     if (s.power === "running" || s.power === "starting") {
-      const last = u.lastSampleAt ? Date.parse(u.lastSampleAt) : d.getTime() - 5 * 60_000;
-      const hours = Math.min(Math.max(0, d.getTime() - last), 10 * 60_000) / 3600_000;
+      const hours = Math.min(since, 10 * 60_000) / 3600_000;
       const rate = (VM_SIZES[s.size as VmSize]?.usdPerHour ?? 0.05) + PUBLIC_IP_USD_PER_HOUR;
       u.hours += hours;
       u.usd += hours * rate;
+      day.hours += hours;
+      day.usd += hours * rate;
     }
     u.lastSampleAt = d.toISOString();
     await store.putUsage(u);

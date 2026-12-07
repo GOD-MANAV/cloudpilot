@@ -1,4 +1,4 @@
-import { Meeting, sha256Hex, type VmPowerState } from "@cloudpilot/shared";
+import { Meeting, sha256Hex, type CostMonth, type VmPowerState } from "@cloudpilot/shared";
 import { beforeEach, describe, expect, it } from "vitest";
 import { API_METHODS, createApp, runningMeetings, type Req } from "./app.js";
 import { AzureVmController, type VmController } from "./azure.js";
@@ -419,6 +419,54 @@ describe("meetings + tick", () => {
     const u = await store.getUsage("2026-11");
     expect(u.hours).toBeCloseTo(5 / 60, 5);
     expect(u.usd).toBeGreaterThan(0);
+  });
+
+  it("counts the credit down from the balance the owner typed in, also into the next month", async () => {
+    const left = async () => ((await call("GET", "/credit")).body as { leftUsd: number | null }).leftUsd;
+    const run = async (hours: number) => {
+      for (let i = 0; i < hours * 12; i++) {
+        clock = new Date(clock.getTime() + 5 * 60_000);
+        await api.tick();
+      }
+    };
+    expect(await left()).toBeNull();
+    vm.power = "running";
+    clock = new Date("2026-11-30T20:00:00Z");
+    await run(2); // before the balance was typed in: already in Microsoft's number
+    expect((await call("PUT", "/credit", { leftUsd: 60 })).status).toBe(200);
+    expect(await left()).toBe(60);
+    await run(4); // until 02:00 on 1 December
+    const on = 60 - 4 * (0.038 + 0.005 + 2.5 / 730);
+    expect(await left()).toBeCloseTo(on, 1);
+    expect(await left()).toBeLessThan(59.9);
+    vm.power = "deallocated";
+    const before = (await left())!;
+    await run(24); // off: only the disk and the control plane
+    expect(before - (await left())!).toBeCloseTo((24 * 2.5) / 730, 4);
+
+    const dec = (await call("GET", "/credit/2026-12")).body as CostMonth;
+    expect(dec.days.map((d) => d.date)).toEqual(["2026-12-02", "2026-12-01"]);
+    expect(dec.earlier).toBe("2026-11");
+    const nov = (await call("GET", "/credit/2026-11")).body as CostMonth;
+    expect(nov).toMatchObject({ earlier: null, undatedUsd: 0 });
+    expect(nov.days).toHaveLength(1);
+    expect(nov.days[0]!.hours + dec.days[1]!.hours).toBeCloseTo(6, 1);
+  });
+
+  it("keeps costs from before there was a daily history, and the fixed costs out of the budget guard", async () => {
+    await store.putUsage({ month: "2026-11", hours: 50, usd: 2, lastSampleAt: clock.toISOString() });
+    clock = new Date(clock.getTime() + 5 * 60_000);
+    await api.tick();
+    const nov = (await call("GET", "/credit/2026-11")).body as CostMonth;
+    expect(nov.undatedUsd).toBeCloseTo(2, 6);
+    expect(((await call("GET", "/usage")).body as { monthToDateUsd: number }).monthToDateUsd).toBe(2);
+  });
+
+  it("only lets the owner see or set the credit, and refuses nonsense", async () => {
+    const { token } = (await call("POST", "/tokens", { label: "x", scopes: ["machine"], ttlHours: 2 })).body as { token: string };
+    for (const [m, p] of [["GET", "/credit"], ["PUT", "/credit"], ["GET", "/credit/2026-11"]] as const) expect((await call(m, p, { leftUsd: 5 }, token)).status).toBe(403);
+    expect((await call("PUT", "/credit", { leftUsd: -1 })).status).toBe(400);
+    expect((await call("GET", "/credit/2026-13")).status).toBe(404);
   });
 
   it("join-now marks the meeting and starts the VM", async () => {

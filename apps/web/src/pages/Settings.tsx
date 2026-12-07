@@ -1,6 +1,7 @@
 import { ACCENTS, VM_SIZES, hoursLeftAt, type AgentSettings, type ThemeName, type VmSize } from "@cloudpilot/shared";
 import { useEffect, useState } from "react";
 import { useApi, useAction, usePoll } from "../api";
+import { CreditCard } from "../credit";
 
 function SizeSelect({ label, value, deployed, disabled, onChange }: { label: string; value: string; deployed: string; disabled: boolean; onChange: (s: string) => void }) {
   return (
@@ -67,6 +68,8 @@ export function Settings() {
           </div>
         </div>
       </section>
+
+      <CreditCard />
 
       <section className="card">
         <h2>Machine</h2>
