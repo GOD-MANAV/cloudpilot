@@ -605,7 +605,7 @@ describe("HTTP server", async () => {
     const r = await app.inject({ url: path });
     expect(r.statusCode).toBe(302);
     expect((await app.inject({ url: path })).statusCode).toBe(401); // single use
-    expect(r.headers.location).toBe("https://box.example.com:8443/?resize=scale");
+    expect(r.headers.location).toBe("https://box.example.com:8443/?resize=scale&kasmvnc_mode_preference=image&video_rendering_mode=canvas2d");
     const c = String(r.headers["set-cookie"]).split(";")[0]!;
     expect(c).not.toContain(DEVICE.slice(0, 20));
     expect((await app.inject({ url: "/auth/desktop", headers: { cookie: "cp_desktop=forged" } })).statusCode).toBe(401);

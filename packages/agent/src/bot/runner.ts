@@ -93,7 +93,8 @@ export class BotRunner extends EventEmitter<BotEvents> {
 
   private async launch(): Promise<BrowserContext> {
     await ensureAudioSink().catch((e) => console.warn("audio sink", e));
-    const ctx = await chromium.launchPersistentContext(this.cfg.chromeProfile, {
+    const start = (chromiumSandbox: boolean) => chromium.launchPersistentContext(this.cfg.chromeProfile, {
+      chromiumSandbox,
       executablePath: this.cfg.chromePath,
       headless: false,
       viewport: null,
@@ -110,8 +111,14 @@ export class BotRunner extends EventEmitter<BotEvents> {
         "--use-fake-ui-for-media-stream",
         "--disable-features=Translate,MediaRouter",
         "--password-store=basic",
+        "--hide-crash-restore-bubble", // turning the machine off always looks like a crash to Chrome
       ],
       permissions: ["camera", "microphone", "notifications"],
+    });
+    // Playwright switches Chrome's sandbox off unless asked. A meeting matters more, so without it if it can't start.
+    const ctx = await start(true).catch((e: Error) => {
+      console.warn("Chrome didn't start with its sandbox:", e.message);
+      return start(false);
     });
     await ctx.addInitScript({ path: INJECT });
     // Playwright keeps downloads under random names and deletes them when Chrome closes: save them like a normal Chrome does.

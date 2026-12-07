@@ -72,6 +72,28 @@ describe("phone trackpad in the desktop page", () => {
     expect(p.sent[0]).toMatchObject({ x: 640, y: 400 });
   });
 
+  it("a quick tap with a finger that rolls a little still clicks, where the pointer was", () => {
+    const p = page();
+    p.touch("touchstart", [100, 100]);
+    for (let i = 1; i <= 3; i++) {
+      vi.advanceTimersByTime(25);
+      p.touch("touchmove", [100 + i * 3, 100]);
+    }
+    p.touch("touchend");
+    expect(p.types().slice(-2)).toEqual(["mousedown0", "mouseup0"]);
+    expect(p.sent.at(-2)).toMatchObject({ x: 640, y: 400 });
+    // The same small distance, slowly, is someone aiming.
+    p.sent.length = 0;
+    vi.advanceTimersByTime(1000);
+    p.touch("touchstart", [100, 100]);
+    for (let i = 1; i <= 3; i++) {
+      vi.advanceTimersByTime(150);
+      p.touch("touchmove", [100 + i * 3, 100]);
+    }
+    p.touch("touchend");
+    expect(new Set(p.types())).toEqual(new Set(["mousemove0"]));
+  });
+
   it("holding, or tapping with two fingers, right-clicks once", () => {
     const p = page();
     p.touch("touchstart", [100, 100]);

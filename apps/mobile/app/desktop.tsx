@@ -234,6 +234,7 @@ export default function Desktop() {
         )}
         <ScrollView horizontal showsHorizontalScrollIndicator={false} style={{ display: tight ? "none" : "flex" }} contentContainerStyle={{ gap: 6 }} keyboardShouldPersistTaps="always">
           <Btn small kind="secondary" label="Open browser" busy={busy} onPress={() => run(() => client!.botSignIn("https://www.google.com/"))} />
+          <Btn small kind="secondary" label="Show desktop" a11y="Show the desktop, or bring the windows back" onPress={() => key("d", { ctrl: true, alt: true })} />
           <Btn small kind="secondary" label="Full screen" onPress={() => setFull(true)} />
           <Btn small kind={pad ? "primary" : "secondary"} label={pad ? "Trackpad" : "Touch"} onPress={() => (setPad(!pad), setZoom(1), inPage(`pad(${!pad})`))} />
           {pad && (
@@ -256,6 +257,7 @@ export default function Desktop() {
                     "• Pinch: zoom in around the pointer",
                     "• Tap with 3 fingers: middle-click (opens a link in a new tab)",
                     "• Swipe 3 fingers up: keyboard · down: show or hide the buttons",
+                    "• Show desktop: hides the windows, so you can reach the icons at the bottom; press again to bring them back",
                     "• Hold drag: keeps the mouse button down for a long drag; tap to let go",
                     "",
                     "Typing appears on the desktop straight away. Copy and Paste share text between it and your phone; tap Ctrl or Alt, then a key, for shortcuts.",

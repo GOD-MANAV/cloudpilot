@@ -181,7 +181,8 @@ export async function buildServer(d: ServerDeps) {
     reply.header("set-cookie", `cp_desktop=${sid}; Domain=${cfg.fqdn}; Path=/; Max-Age=28800; Secure; HttpOnly; SameSite=Lax`);
     reply.header("referrer-policy", "no-referrer");
     idle.touch();
-    return reply.redirect(`https://${cfg.fqdn}:8443/?resize=scale`);
+    // Pictures, not H.265 video, which takes more than a whole core here; and KasmVNC's WebGL drawing puts the picture in the wrong place.
+    return reply.redirect(`https://${cfg.fqdn}:8443/?resize=scale&kasmvnc_mode_preference=image&video_rendering_mode=canvas2d`);
   });
 
   // The live desktop's touches never pass through here, so the app reports them.

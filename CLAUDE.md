@@ -111,6 +111,10 @@ npm run build
 - Only actions count as use for the idle stop, never GETs: open apps poll all the time. New long-running work needs `idle.hold()`
   or `idle.touch()` while it makes progress.
 - The bot's Chrome is run by Playwright, which throws downloads away; `runner.ts` saves them to the desktop's Downloads folder.
+- KasmVNC picks H.265 video by itself once `ffmpeg` is installed (more than a whole core, and slower), and its WebGL drawing puts the picture
+  above the real screen, so the pointer stops short of the top and taps miss. The link from `/desktop/login` and `desktop-page.ts` both ask for pictures and canvas2d.
+- Playwright switches Chrome's sandbox off unless `chromiumSandbox: true`, and Chrome then shows a security warning on every page.
+- The meeting browser fills the whole screen on purpose (no taskbar in recordings). "Show desktop" in the app sends Ctrl+Alt+D, set in `vm-setup.sh`.
 - A desktop link works once; reconnecting always fetches a new one.
 - Google Drive access is `drive.file`: the app can only use folders it made, so a pasted folder link can't work.
 - Azure often has no capacity for a size; Start falls back to another one of the same shape.

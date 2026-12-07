@@ -23,6 +23,8 @@ export const DESKTOP_PAGE_JS = `
     resize: 'scale', video_quality: 10, framerate: 60, framerate_image_mode: 60, framerate_streaming_mode: 60,
     dynamic_quality_min: 4, dynamic_quality_max: 8, treat_lossless: 8, jpeg_video_quality: 6, webp_video_quality: 6,
     video_time: 5, video_area: 65, video_out_time: 1, video_scaling: 0, max_video_resolution_x: 1280, max_video_resolution_y: 800,
+    /* Pictures, not H.265 video: on 2 cores that's smoother and takes far less of the machine. */
+    fallback_image_mode: true, video_rendering_mode: 'canvas2d',
   };
   try { for (var w in want) localStorage.setItem(w, want[w]); } catch (e) {}
   function post(m) { if (window.ReactNativeWebView) window.ReactNativeWebView.postMessage(JSON.stringify(m)); }
@@ -32,7 +34,7 @@ export const DESKTOP_PAGE_JS = `
   var cv = null, box = null, rect = null, key = '';
   function view() {
     if (!cv || !cv.isConnected) {
-      cv = [].slice.call(D.querySelectorAll('canvas')).filter(function (c) { return c.offsetWidth > 0 && c.style.position !== 'fixed'; })
+      cv = [].slice.call(D.querySelectorAll('canvas')).filter(function (c) { return c.offsetWidth > 0 && !/fixed|absolute/.test(c.style.position); })
         .sort(function (a, b) { return b.offsetWidth - a.offsetWidth; })[0];
       if (!cv) return false;
       box = cv.parentElement;
@@ -65,7 +67,10 @@ export const DESKTOP_PAGE_JS = `
     if (!view()) return;
     var p = at(), o = { bubbles: true, cancelable: true, view: window, clientX: p.x, clientY: p.y, button: button || 0, buttons: buttons };
     for (var k in extra) o[k] = extra[k];
-    cv.dispatchEvent(type === 'wheel' ? new WheelEvent(type, o) : new MouseEvent(type, o));
+    var e = type === 'wheel' ? new WheelEvent(type, o) : new MouseEvent(type, o);
+    /* Browsers round these to whole phone pixels, which are 3 desktop pixels wide. */
+    Object.defineProperties(e, { clientX: { value: p.x }, clientY: { value: p.y } });
+    cv.dispatchEvent(e);
   }
   function press(b) { buttons = [1, 4, 2][b]; fire('mousedown', b); }
   function release(b) { buttons = 0; fire('mouseup', b); }
@@ -89,7 +94,7 @@ export const DESKTOP_PAGE_JS = `
 
   /* ---- fingers ---- */
   var n = 0, last = null, start = null, t0 = 0, lastTap = 0, mode = '', canDrag = false, longPress = 0, spread = 0, vel = 0, glide = 0;
-  var speed = 0, most = 0, touching = false, prefs = { speed: 1, reverse: false };
+  var speed = 0, most = 0, touching = false, from = [0, 0], prefs = { speed: 1, reverse: false };
   /* When the finger moved, not when we heard of it: a busy phone delivers touches unevenly. */
   function when(e) { return e.timeStamp || Date.now(); }
   function mid(e) {
@@ -106,7 +111,7 @@ export const DESKTOP_PAGE_JS = `
     /* Several fingers can land in one event, so a new gesture doesn't always start with one. */
     if (c === 1 || !touching) {
       touching = true;
-      n = 0; mode = ''; t0 = now; vel = speed = most = 0;
+      n = 0; mode = ''; t0 = now; vel = speed = most = 0; from = [fx, fy];
       canDrag = now - lastTap < 300 && !locked;
       if (c === 1 && !canDrag && !locked) longPress = setTimeout(function () { if (!mode) { mode = 'held'; click(2); post({ t: 'tick' }); } }, 550);
     } else if (mode === 'move' || mode === 'drag') {
@@ -158,6 +163,8 @@ export const DESKTOP_PAGE_JS = `
     touching = false;
     clearTimeout(longPress);
     var cancelled = e.type === 'touchcancel';
+    /* A real finger rolls a little while it taps: click where the pointer was. */
+    if (mode === 'move' && n === 1 && most < 12 && Date.now() - t0 < 250) { fx = from[0]; fy = from[1]; move(0, 0); mode = ''; }
     if (mode === 'drag') release(0);
     else if (mode === 'pinch') post({ t: 'zoom', z: z });
     else if (mode === 'scroll' && !cancelled && when(e) - last.t < 60) coast();
@@ -253,7 +260,9 @@ export const DESKTOP_PAGE_JS = `
   function ready() {
     /* KasmVNC's own menu covers most of a phone screen; the app has its own buttons. */
     var s = D.createElement('style');
-    s.textContent = '#noVNC_control_bar_anchor,#noVNC_notification_overlay{display:none!important}';
+    s.textContent = '#noVNC_control_bar_anchor,#noVNC_notification_overlay{display:none!important}#noVNC_container>div{background:#000!important}' +
+      /* KasmVNC's WebGL picture sits in the top corner while the screen itself is centred, so every click missed. */
+      '#noVNC_container canvas[style*="absolute"]{inset:0!important;margin:auto!important}';
     D.head.appendChild(s);
     D.body.appendChild(pad);
 

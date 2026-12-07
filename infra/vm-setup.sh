@@ -43,6 +43,10 @@ if ! command -v google-chrome-stable >/dev/null 2>&1; then
     apt-get install -y /tmp/chrome.deb || warn "Chrome install failed"
 fi
 
+# The meeting browser needs a flag that Chrome warns about in a bar on every page.
+mkdir -p /etc/opt/chrome/policies/managed
+echo '{ "CommandLineFlagSecurityWarningsEnabled": false }' >/etc/opt/chrome/policies/managed/cloudpilot.json
+
 step "Caddy (HTTPS)"
 if ! id caddy >/dev/null 2>&1 || ! command -v caddy >/dev/null 2>&1; then
   if [ ! -s /usr/share/keyrings/caddy-stable-archive-keyring.gpg ]; then
@@ -116,6 +120,7 @@ loginctl enable-linger "$ADMIN" || warn "enable-linger failed"
 step "Window and terminal look"
 # Big dark title bars: openbox's own settings and its Breeze theme (it has the largest
 # buttons) in our colours. One desktop only, or scrolling on the wallpaper hides every window.
+# Ctrl+Alt+D shows the desktop: the app's "Show desktop" button sends it.
 THEME="$HOME_DIR/.themes/CloudPilot/openbox-3"
 sudo -u "$ADMIN" mkdir -p "$THEME" "$HOME_DIR/.config/openbox"
 cp /usr/share/themes/Breeze-ob/openbox-3/*.xbm "$THEME/" || warn "window buttons not found"
@@ -157,7 +162,7 @@ menu.items.active.text.color: #ffffff
 TH
 sed -e 's|<name>Clearlooks</name>|<name>CloudPilot</name>|' -e 's|<titleLayout>NLIMC<|<titleLayout>LIMC<|' \
   -e '/<theme>/,/<\/theme>/{s|<name>sans</name>|<name>Noto Sans</name>|;s|<size>[0-9]*</size>|<size>16</size>|}' -e 's|<number>4</number>|<number>1</number>|' \
-  /etc/xdg/openbox/rc.xml >/tmp/cp-rc.xml && mv /tmp/cp-rc.xml "$HOME_DIR/.config/openbox/rc.xml" || warn "window style not applied"
+  -e 's|<keybind key="W-d">|<keybind key="C-A-d">|' /etc/xdg/openbox/rc.xml >/tmp/cp-rc.xml && mv /tmp/cp-rc.xml "$HOME_DIR/.config/openbox/rc.xml" || warn "window style not applied"
 # xterm reads this file by itself each time it opens.
 cat >"$HOME_DIR/.Xdefaults" <<'XD'
 ! Written by infra/vm-setup.sh (rewritten on every run).
@@ -182,20 +187,32 @@ fi
 
 step "Desktop taskbar"
 # Package lists on a machine that has been around for a while point at files that are gone.
-command -v tint2 >/dev/null 2>&1 && command -v xwallpaper >/dev/null 2>&1 || apt-get update || warn "couldn't refresh the package lists"
-# A bar along the bottom: a browser button, a terminal, and the open windows, plus a
+command -v tint2 >/dev/null 2>&1 && command -v xwallpaper >/dev/null 2>&1 && command -v pcmanfm >/dev/null 2>&1 || apt-get update || warn "couldn't refresh the package lists"
+# A bar along the bottom: buttons for a browser, the files and a terminal, and the open windows, plus a
 # "CloudPilot VM" label. It sits behind full-size windows, so meeting recordings don't show it.
 command -v tint2 >/dev/null 2>&1 || apt-get install -y tint2 || warn "tint2 install failed"
+command -v pcmanfm >/dev/null 2>&1 || apt-get install -y --no-install-recommends pcmanfm adwaita-icon-theme || warn "file manager install failed"
 APPS="$HOME_DIR/.local/share/applications"
-sudo -u "$ADMIN" mkdir -p "$APPS" "$HOME_DIR/.config/tint2" "$HOME_DIR/.config/openbox"
-# Its own profile: the meeting bot's Chrome keeps its profile locked while it runs.
+sudo -u "$ADMIN" mkdir -p "$APPS" "$HOME_DIR/.config/tint2" "$HOME_DIR/.config/openbox" "$HOME_DIR/Downloads"
+# Its own profile: the meeting bot's Chrome keeps its profile locked while it runs. It leaves room for the bar.
 cat >"$APPS/cloudpilot-browser.desktop" <<DESK
 [Desktop Entry]
 Type=Application
 Name=Browser
 Comment=Chrome for your own browsing (meeting sign-ins live in the meeting browser)
-Exec=google-chrome-stable --user-data-dir=$HOME_DIR/.config/cloudpilot-browser --no-first-run --no-default-browser-check --password-store=basic
+Exec=google-chrome-stable --user-data-dir=$HOME_DIR/.config/cloudpilot-browser --no-first-run --no-default-browser-check --password-store=basic --hide-crash-restore-bubble --window-position=0,0 --window-size=1280,744
 Icon=google-chrome
+DESK
+cat >"$APPS/cloudpilot-files.svg" <<'SVG'
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 48 48"><rect width="48" height="48" rx="12" fill="#0f9080"/><path d="M11 15h10l4 4h12v15H11z" fill="none" stroke="#fff" stroke-width="4" stroke-linejoin="round"/></svg>
+SVG
+cat >"$APPS/cloudpilot-files.desktop" <<DESK
+[Desktop Entry]
+Type=Application
+Name=Files
+Comment=Downloads, and what you send from your phone
+Exec=pcmanfm $HOME_DIR/Downloads
+Icon=$APPS/cloudpilot-files.svg
 DESK
 cat >"$APPS/cloudpilot-terminal.svg" <<'SVG'
 <svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 48 48"><rect width="48" height="48" rx="12" fill="#6553f5"/><path d="M13 16l9 8-9 8M25 33h11" fill="none" stroke="#fff" stroke-width="4" stroke-linecap="round" stroke-linejoin="round"/></svg>
@@ -232,6 +249,7 @@ launcher_padding = 4 2 12
 launcher_icon_size = 44
 launcher_tooltip = 1
 launcher_item_app = $APPS/cloudpilot-browser.desktop
+launcher_item_app = $APPS/cloudpilot-files.desktop
 launcher_item_app = $APPS/cloudpilot-terminal.desktop
 
 taskbar_mode = single_desktop
