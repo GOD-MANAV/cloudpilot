@@ -11,6 +11,8 @@ export interface VmController {
   start(): Promise<void>;
   /** Deallocate (stops compute billing). Waits only when asked. */
   deallocate(wait?: boolean): Promise<void>;
+  /** Create the public IP if it's gone, and attach it. Also works while the machine runs. */
+  ensurePublicIp(): Promise<void>;
   /** Detach + delete the public IP (only valid while deallocated). Returns true if something was deleted. */
   releasePublicIp(): Promise<boolean>;
   /** Change size. VM must be deallocated. */
@@ -71,7 +73,7 @@ export class AzureVmController implements VmController {
     };
   }
 
-  private async ensurePublicIp() {
+  async ensurePublicIp() {
     const { resourceGroup: rg, pipName, nicName, location, dnsLabel } = this.cfg;
     const pip = await this.network.publicIPAddresses.beginCreateOrUpdateAndWait(rg, pipName, {
       location,

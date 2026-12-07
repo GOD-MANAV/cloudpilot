@@ -32,6 +32,10 @@ class FakeVm implements VmController {
     this.calls.push("deallocate");
     this.power = "deallocated";
   }
+  async ensurePublicIp() {
+    this.calls.push("address");
+    this.ip = "1.2.3.4";
+  }
   async releasePublicIp() {
     this.calls.push("release");
     const had = !!this.ip;
@@ -485,6 +489,31 @@ describe("meetings + tick", () => {
 });
 
 describe("machine address", () => {
+  it("isn't taken away by the timer while a start is under way", async () => {
+    vm.ip = null;
+    vm.start = async () => {
+      vm.ip = "1.2.3.4"; // Azure still says "deallocated" here
+      await api.tick();
+      vm.power = "running";
+    };
+    expect((await call("POST", "/vm/start")).status).toBe(200);
+    expect(vm.ip).toBe("1.2.3.4");
+    // Off again: the address still goes, so it doesn't cost money.
+    vm.power = "deallocated";
+    clock = new Date(clock.getTime() + 11 * 60_000);
+    await api.tick();
+    expect(vm.ip).toBeNull();
+  });
+
+  it("is put back when the machine runs without one", async () => {
+    vm.power = "running";
+    vm.ip = null;
+    await api.tick();
+    expect(vm.ip).toBe("1.2.3.4");
+    await api.tick();
+    expect(vm.calls.filter((c) => c === "address")).toHaveLength(1);
+  });
+
   it("is known while the machine is off and its IP is gone", async () => {
     const ctl = new AzureVmController({ subscriptionId: "s", dnsLabel: "box", location: "centralindia" } as Config);
     let ip = async (): Promise<object> => {

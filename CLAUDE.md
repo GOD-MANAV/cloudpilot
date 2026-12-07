@@ -31,6 +31,55 @@ VM update (the machine must be on; stop it afterwards or it keeps costing money)
 az vm run-command invoke -g cloudpilot-rg -n cloudpilot-vm --command-id RunShellScript --scripts "cloudpilot-update && bash /opt/cloudpilot/infra/vm-setup.sh" --query 'value[0].message' -o tsv
 ```
 
+## How it works
+
+```
+Android app / website ──► control plane (Azure Function, always on) ──► Azure: start, stop, resize the VM
+        │                         ▲ the agent asks every 30 s: which meetings are due, which links are revoked
+        └────────────────► VM (only while on): Caddy :443 ──► agent :8787
+ AI tools over MCP ───────►                    Caddy :8443 ──► KasmVNC live desktop :6901
+```
+
+- **Sign-in.** Owner key + authenticator code, or a one-time pairing code/QR from a signed-in device (10 minutes) + authenticator
+  code. Gives a device token (phone 30 days, browser 12 h). AI links are tokens with fewer rights (scopes: owner, machine, meetings,
+  view, terminal, files, mcp) and an expiry; revoking works within 30 s. The agent checks tokens itself with the shared signing key.
+- **Start.** `POST /vm/start` checks the budget, picks the size for the purpose (dev or meetings) and, when Azure has no room,
+  tries up to 4 sizes of the same shape, with the preferred CPU maker first.
+- **Stop.** Four independent ways: Stop in the app; the agent's idle stop (20 min, 60 min while "Keep on", both can be changed);
+  `tick()` in the control plane every 5 minutes (budget guard, safety stop after 8 h); Azure's nightly stop at 02:00.
+  The budget guard and safety stop never cut off a running meeting.
+- **Meeting.** Added by hand, or from calendar (ICS) links read once an hour, 14 days ahead. Only auto-join (or "Join now") starts the
+  machine, 8 minutes early. `runner.ts` opens Chrome with Playwright, an adapter (Teams, Zoom, Meet) joins, `shots.ts` takes
+  screenshots (random times and slide changes), `recorder.ts` records. Afterwards `delivery/` sends it to Drive
+  ("CloudPilot" folder, one folder per meeting: date, time, title) and email, then the machine goes idle and stops.
+- **Live desktop.** App asks for a ticket (`POST /desktop/ticket`, works once, 60 s), which becomes a cookie for port 8443.
+  Our script `desktop-page.ts` runs inside the KasmVNC page: trackpad gestures, keyboard, clipboard. Its header lists all messages.
+- **Files.** Phone/website <-> the desktop's Downloads folder (`downloads.ts`). Uploads stay hidden until complete and leave 1 GB free.
+- **AI work.** `/mcp` offers run_command, read_file, write_file, list_directory, machine_info, machine_keep_on, machine_stop.
+  Commands and files run as the user `dev`, without sudo or access to `/data` (`sandbox.ts`). The owner sees it live, can stop a command or pause all AI.
+- **App update.** CI puts the APK in the release `android-latest`; the app compares commits and opens Android's installer.
+
+## Where to look
+
+| To change | File |
+|---|---|
+| Start/stop rules, budget, meetings, calendars, tokens, sign-in | `packages/control/src/app.ts` (Azure calls: `azure.ts`, storage: `store.ts`) |
+| What counts as use, idle stop | `packages/agent/src/idle.ts`, `server.ts` |
+| VM API and who may call what | `packages/agent/src/server.ts` (`guard("scope")`) |
+| Startup, sync loop, notifications | `packages/agent/src/main.ts` |
+| Joining and in-meeting buttons | `packages/agent/src/bot/runner.ts`, `bot/adapters/*` |
+| Photo or live phone camera in a meeting | `packages/agent/src/inject/media.js`, `apps/*/src/live.ts` |
+| Drive, email | `packages/agent/src/delivery/*` |
+| All data shapes, defaults, VM sizes and prices | `packages/shared/src/schemas.ts` |
+| API client for app and website | `packages/shared/src/client.ts` |
+| App screens | `apps/mobile/app/*` (tabs: Home `index`, `meetings`, `live`, `ai`; also `desktop`, `files`, `settings`, `terminal`) |
+| Website pages | `apps/web/src/pages/*` |
+| Azure resources, first boot, desktop look | `infra/main.bicep`, `infra/cloud-init.yaml`, `infra/vm-setup.sh` |
+
+On the VM: data in `/data` (meetings, Chrome profile, settings), secrets in `/etc/cloudpilot/agent.env`, code in `/opt/cloudpilot`,
+services `cloudpilot-agent`, `cloudpilot-desktop`, `cloudpilot-firewall`, `caddy`.
+`docs/DESIGN.md` is the original plan; where it differs, the code is right.
+
 ## Commands
 
 ```bash
@@ -50,6 +99,8 @@ npm run build
 - Phone and website should offer the same things. Texts are short, plain English.
 - Don't run a formatter: the repo isn't Prettier-formatted. Shell and YAML files stay LF.
 - Commit, push and start app builds only when the owner asks.
+- **Keep the notes current.** After each finished step update this file (how it works) and, if present, `CLAUDE.local.md`
+  (status, next step). A conversation can be compacted without warning, so don't leave it for the end.
 
 ## Traps already hit
 
@@ -63,3 +114,5 @@ npm run build
 - A desktop link works once; reconnecting always fetches a new one.
 - Google Drive access is `drive.file`: the app can only use folders it made, so a pasted folder link can't work.
 - Azure often has no capacity for a size; Start falls back to another one of the same shape.
+- The public IP is released while the machine is off. Azure still says "deallocated" early in a start, so `tick()` must not release it then
+  (`starting-at`), and it puts a missing one back. Start from the app, not with `az vm start`, which brings no IP and tries one size only.

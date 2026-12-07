@@ -86,6 +86,8 @@ export function fallbackSizes(want: string, cpu: ControlSettings["cpu"] = "any")
   const maker = (k: string) => VM_SIZES[k as VmSize]?.cpu;
   return all.sort((a, b) => Number(maker(a) !== cpu) - Number(maker(b) !== cpu));
 }
+/** How long a start may take, trying several sizes. Azure says "deallocated" for part of it. */
+const STARTING_MS = 10 * 60_000;
 /** Calendars are imported this far ahead. */
 const ICS_AHEAD_MS = 14 * 24 * 3600_000;
 /** How long after "Join now" the machine may still be on its way to the meeting. */
@@ -211,6 +213,7 @@ export function createApp(deps: AppDeps) {
     if (await overBudget()) throw new HttpError(402, "Monthly budget reached. Override it in Settings to start anyway.");
     const s = await vm.status();
     if (s.power === "running" || s.power === "starting") return { ...s, agentHealthy: false };
+    await store.setFlag("starting-at", String(now().getTime())); // the timer must leave the public IP alone meanwhile
     const want = (await profiles())[purpose];
     // When Azure is out of a size in this region, try the same shape on other hardware.
     // Sizes that were full in the last few hours go last, so the next start doesn't wait on them again.
@@ -733,9 +736,18 @@ export function createApp(deps: AppDeps) {
       return log;
     }
 
-    // 2. release the public IP once deallocated
+    // 2. release the public IP once deallocated, but not in the middle of a start
     if ((s.power === "deallocated" || s.power === "stopped") && s.publicIp) {
-      if (await vm.releasePublicIp()) log.push("released public IP");
+      const starting = d.getTime() - Number((await store.getFlag("starting-at")) ?? 0) < STARTING_MS;
+      if (!starting && (await vm.releasePublicIp())) log.push("released public IP");
+    } else if (s.power === "running" && !s.publicIp) {
+      // Started outside the app, or the release above crossed a start: without it nobody can reach the machine.
+      try {
+        await vm.ensurePublicIp();
+        log.push("put the public IP back");
+      } catch (e) {
+        console.error("public IP", e); // the stops below matter more
+      }
     }
 
     // 3. budget guard (never interrupts a live meeting)
